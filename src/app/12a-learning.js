@@ -16,6 +16,14 @@
     return appState.pageKind === 'pyc' && PYC_L ? { kind: 'pyc', m: PYC_L.id, l: PYC_L.l, task: PYC_FOCUS,
       label: PYC_L.title, code: '', stdin: '' } : { kind: 'course', n: appState.DECK?.n, label: appState.DECK?.label || 'Урок ЕГЭ', code: '', stdin: '' };
   }
+  function learningOpenCodeLab(ctx, program) {
+    ctx.draft = program.id;
+    const active = pyOpen() && PY.task?.id === program.id;
+    ctx.code = active ? $('#pyCode').value : readCode(program.id) ?? program.starter;
+    ctx.stdin = active ? $('#pyIn').value : readJSON(codeKey('stdin:' + program.id)) ?? program.stdin ?? '';
+    ctx.files = program.att.map(f => ({name: f.name, url: f.href}));
+    openLab('code', ctx);
+  }
   async function learningReturn() {
     const ctx = LAB.context; if (!ctx) return;
     labSaveDraft(); labStop(); LAB.context = null; LAB.owner = null;
@@ -31,17 +39,16 @@
       if (btn.dataset.learningLab === 'task') {
         const t = pycTask(btn.dataset.task); if (!t) return;
         ctx.task = t.id; ctx.label = t.h; ctx.condition = t.cond;
-        ctx.code = PY.task?.id === 'pyc:' + t.id ? $('#pyCode').value : readCode('pyc:' + t.id) || t.practice?.starter || '';
-        ctx.stdin = t.practice?.stdin || ''; ctx.files = t.files || [];
-        openLab('code', ctx);
+        learningOpenCodeLab(ctx, pycPyTask(t, t.h));
       } else { LAB.mode = btn.dataset.learningLab; openLab('tasks', ctx); }
       return;
     }
     const slide = e.target.closest('[data-learning-slide]');
     if (slide && appState.DECK) {
-      const [i, k] = slide.dataset.learningSlide.split(':').map(Number), sl = appState.DECK.slides[i];
-      const block = sl.t === 'codes' ? sl.blocks[k] : sl;
-      const ctx = learningLabContext(); ctx.task = null; ctx.code = block.code; ctx.files = block.files || sl.files || []; ctx.label = sl.h;
-      openLab('code', ctx);
+      const program = courseSlideProgram(slide.dataset.learningSlide);
+      if (!program) return;
+      const ctx = learningLabContext();
+      ctx.label = appState.DECK.slides[Number(slide.dataset.learningSlide.split(':')[0])].h;
+      learningOpenCodeLab(ctx, program);
     }
   });

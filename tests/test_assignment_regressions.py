@@ -124,6 +124,45 @@ class AssignmentRegressionTest(unittest.TestCase):
         rows = server.teacher_asg_archive(self.db, server.main_teacher()['id'], q='редкая старая', class_id=self.cid)
         self.assertEqual([r['id'] for r in rows], [aid])
 
+    def test_overlapping_group_works_keep_their_own_answers_and_teacher_totals(self):
+        ids = []
+        for kind in ('home', 'practice'):
+            status, work = self.c.admin('POST', '/api/admin/assignment/save', {
+                'class_id': self.cid, 'kind': kind, 'title': kind, 'tasks': ['b:g', 'b:5']})
+            self.assertEqual(status, 200, work)
+            ids.append(work['id'])
+        home, practice = ids
+        # Each work has a different part of the same game. The ordinary solution
+        # and a new ordinary attempt at №5 cannot fill either assignment.
+        for aid, task in [(home, 'b:g19'), (practice, 'b:g20'), (0, 'b:g19'), (0, 'b:5')]:
+            self.db.x('INSERT INTO attempts(student_id,ts,task_id,grp,score,assignment_id) VALUES(?,?,?,?,1,?)',
+                      (self.sid, time.time(), task, 'b:g' if task.startswith('b:g') else None, aid))
+        group = server.APP.bank.pid('b:g')
+        def assignments():
+            status, body = self.c.req('GET', '/api/assignments', token=self.token)
+            self.assertEqual(status, 200, body)
+            return {a['id']: a for a in body['assignments']}
+        def teacher_counts(aid):
+            status, body = self.c.admin('GET', f'/api/admin/class/stats?class_id={self.cid}&asg={aid}')
+            self.assertEqual(status, 200, body)
+            row = next(r for r in body['rows'] if r['id'] == self.sid)
+            return row['answers'], row['tasks']
+        initial = assignments()
+        for aid in ids:
+            self.assertEqual((initial[aid]['done'], initial[aid]['score']['tried']), ([], 1))
+            self.assertEqual(teacher_counts(aid), (1, 1))
+        self.db.x('INSERT INTO attempts(student_id,ts,task_id,grp,score,assignment_id) VALUES(?,?,?,?,1,?)',
+                  (self.sid, time.time(), 'b:g20', 'b:g', home))
+        final = assignments()
+        self.assertEqual(final[home]['done'], [group])
+        self.assertEqual(final[practice]['done'], [])
+        self.assertEqual(teacher_counts(home), (2, 1))
+        self.assertEqual(teacher_counts(practice), (1, 1))
+        # A legacy untagged record keeps its historical date-based credit.
+        self.db.x('INSERT INTO attempts(student_id,ts,task_id,score) VALUES(?,?,?,1)', (self.sid, time.time(), 'b:5'))
+        for aid in ids:
+            self.assertIn(server.APP.bank.pid('b:5'), assignments()[aid]['done'])
+
     def test_game_progress_requires_every_question_and_excludes_exams(self):
         now = time.time()
         self.db.x('INSERT INTO attempts(student_id,ts,task_id,grp,score) VALUES(?,?,?,?,1)',

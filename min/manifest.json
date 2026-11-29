@@ -17,16 +17,16 @@
       "source": "7a1305bbcb5943a9a61599393eb2e894811d1596c9e9b0d4459f8ef731648a9f"
     },
     "app-learning.js": {
-      "min": "b91dc684d04b302017e414f905e77fd13300a508657776ee64baa791614b6d1f",
-      "source": "8407a41d0d5c4b403d69ac5fedae0d1ffe55ff3af1c36e1f3ab67ab61f213f07"
+      "min": "c524442aa05bb24c7141b9d060cce1cc2c69646a1e0aab0f442b6a404f67d995",
+      "source": "25b539923c778d36fb6d3dd57f13f905bb48f03ef677ff2ff13458db425b3864"
     },
     "app.js": {
-      "min": "e60d4de27523334064f01b036d2d52e58a5e1ca4f399d9e8870a8dbaefc1400b",
-      "source": "1fd88c09d59807b1d773025242000ab53e135694c8e18f80f93e2f2d90b8a83e"
+      "min": "5ec3875a30cae6a5c327f318b263955161f728e9eda0ce12a604131f6d76fae4",
+      "source": "3664602432dc102fc2b3aa3d647c3a9ad3b0a1d0a717d644373b4962b855e6b7"
     },
     "changelog-loader.js": {
-      "min": "5a7bd169c9ea7195ab6c247ffa2969810a6d4fdc29f1328c9d0c7cc97a4e3a3a",
-      "source": "820c409a76395daa1b0b57e8bcabc72e9d75065bab11dbc3ff70cbac57bba7ee"
+      "min": "00ab9a860c23a607c724aaac2e15e14edc1628c9832b18b4122827c42ee94804",
+      "source": "65b5345568e8e55095b962b02d4fdc08b97cf995e7984cb9f7a48582604be011"
     },
     "help.css": {
       "min": "a089bb38cfe74322f9b42251f2af07bb01bc4d0211bc647b215d781872853bbe",
@@ -61,8 +61,8 @@
       "source": "ca75a0cf9eea2aa34b8931c8cae23376ee37b01fc2367b85c370373fe19e786a"
     },
     "style.css": {
-      "min": "de5e8476046555319df045845082c92672dd81b6d122a881b719858973b9a950",
-      "source": "00d68cc4609bee54b4bb0de8c4b79c9d3ee471de83ca1091e96897eb97510fcc"
+      "min": "5d421b74779021d4d9c92bba09032df4098b8c9eab5be5335398f95e1140ca69",
+      "source": "41a87ab574734795f0dcb67ac10d30fed56e689aa720d7f34bd3122ed3dcc962"
     },
     "teacher-gate.css": {
       "min": "4c8ea8a0e559b4c2371a452d12565b0d792847de0d9a0f76801888a25aca3143",

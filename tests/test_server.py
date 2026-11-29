@@ -596,16 +596,16 @@ class ServerTest(unittest.TestCase):
         a = self.req("GET", "/api/assignments", token=tok)[1]["assignments"][0]
         self.assertEqual((a["kind"], a.get("strict"), a["score"]["tried"], a["score"]["grade"]), ("practice", None, 0, None))
         pid5, pid6, pid27 = (server.APP.bank.pid(x) for x in ("b:5", "b:6", "b:27"))
-        self.req("POST", "/api/open", {"task": pid5}, tok)
-        st, r = self.check(tok, pid5, answer="12", reason="asg")
+        self.req("POST", "/api/open", {"assignment": aid, "task": pid5}, tok)
+        st, r = self.check(tok, pid5, answer="12", reason="asg", assignment=aid)
         self.assertEqual(st, 200)
         self.assertTrue(r["correct"])                                       # проверка сразу — не как в самостоятельной
-        self.req("POST", "/api/open", {"task": pid6}, tok)
-        self.check(tok, pid6, answer="1", reason="asg")
-        self.check(tok, pid6, answer="7", reason="asg")                     # со второй попытки — половина
-        self.req("POST", "/api/open", {"task": pid27}, tok)
-        self.check(tok, pid27, answer="1 1", reason="asg")
-        self.check(tok, pid27, answer="2 2", reason="asg")                  # не решил — 0
+        self.req("POST", "/api/open", {"assignment": aid, "task": pid6}, tok)
+        self.check(tok, pid6, answer="1", reason="asg", assignment=aid)
+        self.check(tok, pid6, answer="7", reason="asg", assignment=aid)                     # со второй попытки — половина
+        self.req("POST", "/api/open", {"assignment": aid, "task": pid27}, tok)
+        self.check(tok, pid27, answer="1 1", reason="asg", assignment=aid)
+        self.check(tok, pid27, answer="2 2", reason="asg", assignment=aid)                  # не решил — 0
         sc = self.req("GET", "/api/assignments", token=tok)[1]["assignments"][0]["score"]
         self.assertEqual((sc["tried"], sc["ok"], sc["half"], sc["bad"], sc["pct"], sc["grade"], sc["final"]), (3, 1, 1, 1, 50, 3, True))
         st, live = self.admin("GET", f"/api/admin/asg/live?id={aid}")
@@ -2257,14 +2257,20 @@ class ServerTest(unittest.TestCase):
         self.req("POST", "/api/open", {"task": p6}, tok)
         self.check(tok, p6, answer="1")
         self.check(tok, p6, answer="7")                                   # со 2-й
-        st, a = self.admin("POST", "/api/admin/assignment/save", {"class_id": cid, "title": "Урок", "tasks": ["b:5"]})
-        aid = self.admin("GET", f"/api/admin/assignments?class_id={cid}")[1]["assignments"][0]["id"]
+        st, a = self.admin("POST", "/api/admin/assignment/save", {"class_id": cid, "kind": "practice", "title": "Урок", "tasks": ["b:5"]})
+        self.assertEqual(st, 200)
+        aid = a["id"]
         now = time.time()
         st, d = self.admin("GET", f"/api/admin/class/stats?class_id={cid}&from={now - 3600}&to={now + 60}")
         r = d["rows"][0]
         self.assertEqual((r["name"], r["tasks"], r["solved"], r["ok1"], r["ok2"], r["nums"]), ("Оценкин Олег", 2, 2, 1, 1, [5, 6]))
         self.assertIsNone(d["asg_total"])
-        st, d = self.admin("GET", f"/api/admin/class/stats?class_id={cid}&from={now - 3600}&to={now + 60}&asg={aid}")
+        work_stats = f"/api/admin/class/stats?class_id={cid}&from={now - 3600}&to={now + 60}&asg={aid}"
+        st, d = self.admin("GET", work_stats)
+        self.assertEqual((d["asg_total"], d["rows"][0]["solved"], d["rows"][0]["tasks"]), (1, 0, 0))
+        self.assertEqual(self.req("POST", "/api/open", {"task": p5, "assignment": aid}, tok)[0], 200)
+        self.assertTrue(self.check(tok, p5, answer="12", assignment=aid)[1]["correct"])
+        st, d = self.admin("GET", work_stats)
         self.assertEqual((d["asg_total"], d["rows"][0]["solved"], d["rows"][0]["tasks"]), (1, 1, 1))   # только задания подборки
         st, d = self.admin("GET", f"/api/admin/class/stats?class_id={cid}&from={now - 7200}&to={now - 3600}")
         self.assertEqual(d["rows"][0]["tasks"], 0)                                                   # вне периода — пусто

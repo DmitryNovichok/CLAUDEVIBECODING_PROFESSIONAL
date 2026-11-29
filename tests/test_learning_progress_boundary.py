@@ -329,6 +329,26 @@ class LearningProgressBoundaryTest(unittest.TestCase):
         self.assertEqual(self.req('/api/pyc/check', {'task': 'm01.print_sum', 'answer': '-1'})[0], 200)
         self.assertEqual(self.row('pyc_progress'), row)
 
+    def test_course_program_restore_is_exact_scoped_and_preserves_credited_program(self):
+        self.unlock('pyc')
+        self.req('/api/pyc/unlock', {'password': self.password}, self.other)
+        path, tid = '/api/pyc/level?m=m01&l=0', 'm01.print_sum'
+        def task(token):
+            return next(t for t in self.req(path, token=token)[1]['level']['tasks'] if t['id'] == tid)
+        def send(code, answer='10'):
+            return self.req('/api/pyc/check', {'task': tid, 'answer': answer, 'code': code})
+        self.assertNotIn('submitted_code', task(self.token))
+        program = '#' + 'ю' * 20000 + '\nprint(10)\n'
+        self.assertTrue(send(program)[1]['ok'])
+        self.assertEqual(task(self.token)['submitted_code'], program)
+        self.assertNotIn('submitted_code', task(self.other))
+        for new in ('print(7)\n', ''):
+            self.assertEqual(send(new, '-1')[0], 200)
+            self.assertEqual(task(self.token)['submitted_code'], new)
+            self.assertEqual(self.row('pyc_progress')['code'], program)
+        self.assertEqual(send('x' * 50001)[0], 413)
+        self.assertEqual(task(self.token)['submitted_code'], '')
+
     def test_hint_prevents_independent_credit_and_does_not_leak_to_other_student(self):
         self.unlock('pyc')
         self.req('/api/pyc/help', {'task': 'm01.print_sum', 'kind': 'hint', 'sid': self.other_sid})

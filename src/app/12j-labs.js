@@ -138,7 +138,16 @@
   const labActive = () => appState.courseShown && appState.pageKind === 'lab' && !!$('#labRoot');
   const labFmt = n => n.toLocaleString('ru-RU');
   const labIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>';
-  function labSaveDraft() { if (LAB.context) { LAB.context.code = LAB.code; LAB.context.stdin = LAB.stdin; if (LAB.context.task) writeCode('pyc:' + LAB.context.task, LAB.code); } else writeJSON(codeKey('laboratory'), { code: LAB.code, stdin: LAB.stdin }); }
+  function labSaveDraft() {
+    if (!LAB.context) {
+      writeJSON(codeKey('laboratory'), {code: LAB.code, stdin: LAB.stdin});
+      return;
+    }
+    const ctx = LAB.context;
+    if (ctx.draft && ctx.code !== LAB.code) writeCode(ctx.draft, LAB.code);
+    if (ctx.draft && ctx.stdin !== LAB.stdin) writeJSON(codeKey('stdin:' + ctx.draft), LAB.stdin);
+    ctx.code = LAB.code; ctx.stdin = LAB.stdin;
+  }
   function labPause() { clearInterval(LAB.play); LAB.play = null; const b = $('#labPlay'); if (b) b.textContent = 'Воспроизвести'; }
   function labStop() {
     labPause();
@@ -152,12 +161,18 @@
     if (!['', 'tasks', 'code', 'bugs'].includes(view)) view = '';
     labStop();
     if (LAB.owner && LAB.owner !== codeKey('laboratory')) LAB.context = null;
-    if (context) LAB.context = context;
     if (LAB.owner !== codeKey('laboratory')) {
       const saved = readJSON(codeKey('laboratory'));
       LAB.code = saved && typeof saved.code === 'string' ? saved.code.slice(0, 30000) : LAB_EXAMPLES.sum[1];
       LAB.stdin = saved && typeof saved.stdin === 'string' ? saved.stdin.slice(0, 10000) : '';
       LAB.result = null; LAB.index = 0; LAB.owner = codeKey('laboratory');
+    }
+    if (context) {
+      LAB.context = context;
+      LAB.code = context.code ?? ''; LAB.stdin = context.stdin ?? '';
+      LAB.result = null; LAB.index = 0;
+      // The lab now owns edits. Reopening this dock must read them, even for the same task.
+      if (context.draft && PY.task?.id === context.draft) { PY.task = null; PY.draft = null; }
     }
     if (isNarrow()) setSideOpen(false);
     if (pyOpen()) togglePy(false);
@@ -177,8 +192,6 @@
         if (!current() || ticket !== labLoadId || appState.pageKind !== 'lab' || !appState.courseShown) return;
       } catch (err) { if (current() && ticket === labLoadId && appState.pageKind === 'lab') { trainerEl.innerHTML = '<p class="fm-note">Не удалось проверить доступ. Открой лабораторию ещё раз.</p>'; netError(err); } return; }
     }
-    if (context) { LAB.code = context.code || ''; LAB.stdin = context.stdin || ''; LAB.result = null; LAB.index = 0; }
-    else if (LAB.context) { LAB.code = LAB.context.code || ''; LAB.stdin = LAB.context.stdin || ''; }
 
     if (view === 'tasks' && target && courseCoverage?.labs?.some(m => m.id === target)) LAB.mode = target;
     document.body.classList.add('lab-open');

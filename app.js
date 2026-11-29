@@ -157,8 +157,17 @@
     try { const k = '__egeT'; localStorage.setItem(k, '1'); localStorage.removeItem(k); return localStorage; }
     catch (e) { return null; }
   })();
-  const readJSON = key => { if (!storage) return null; try { return JSON.parse(storage.getItem(key)); } catch (e) { return null; } };
-  const writeJSON = (key, v) => { if (!storage) return; try { storage.setItem(key, JSON.stringify(v)); } catch (e) { /* переполнено */ } };
+  const jsonStore = key => key.startsWith('egeshka.code.') && isTemp() ? sessionStorage : storage;
+  function readJSON(key) {
+    try {
+      const store = jsonStore(key), raw = store?.getItem(key);
+      // Let a temporary session read an older draft without changing the permanent copy.
+      return JSON.parse(raw ?? (store !== storage ? storage?.getItem(key) : null) ?? null);
+    } catch (e) { return null; }
+  }
+  function writeJSON(key, value) {
+    try { jsonStore(key)?.setItem(key, JSON.stringify(value)); } catch (e) { /* нет места */ }
+  }
   // Вход ученика: в localStorage на 30 дней с последнего захода; «Чужой компьютер» — только до закрытия браузера
   const TEMP_KEY = 'egeTrainer.temp';
   const LOGIN_DAYS = 30;
@@ -934,6 +943,7 @@
     s.due = score === 1 ? null : now + (CFG.retryTaskDays[score] || CFG.retryTaskDays[0]) * DAY;
     bump(P.nums, t.n, score, CFG.alphaNum);
     const e = { id: t.id, n: t.n, s: score, t: now };
+    e.assignment = o.silent ? o.assignment : (!o.exam && !o.tog && cur?.pyAssignment) || 0;
     e.v = o.provenance || (o.tog ? 'together' : o.hinted ? 'hinted' : o.blank || o.gaveUp ? 'unanswered' : repeat ? 'repeat' : score === 0.5 ? 'retry' : SERVER ? 'independent' : 'self_check');
     if (o.part != null && o.part !== score) e.p = o.part;
     if (repeat) e.r = 1;
@@ -1023,19 +1033,19 @@
       pend = null;
     };
     for (const row of rows) {
-      const [id, n, score, ts, reason, rk, part, grp, exam, blank, skip, provenance] = row;
+      const [id, n, score, ts, reason, rk, part, grp, exam, blank, skip, provenance, assignment] = row;
       const day = dayKey(ts);
       if (lastDay && day !== lastDay) { endGroup(); snapshotForecast(lastDay, ts - 1); }
       lastDay = day;
       const t = byId.get(id) || { id, n, topic: '' };   // задание могло пропасть из банка после пересборки
       const sc = score === 1 ? 1 : score === 0.5 ? 0.5 : 0;
-      const o = { now: ts, part: part == null ? null : part, exam: !!exam, blank: !!blank, silent: true, asg: reason === 'asg' || reason === 'work', src: reason === 'asg' || reason === 'work' ? reason : undefined, tog: reason === 'tog', skip: !!skip, provenance: provenance || 'unknown' };
+      const o = { now: ts, part: part == null ? null : part, exam: !!exam, blank: !!blank, silent: true, asg: reason === 'asg' || reason === 'work', src: reason === 'asg' || reason === 'work' ? reason : undefined, tog: reason === 'tog', skip: !!skip, assignment, provenance: provenance || 'unknown' };
       const g = grp && byId.get(grp);
       if (g && g.parts) {
-        if (pend && pend.g !== grp) endGroup();
+        if (pend && (pend.g !== grp || pend.assignment !== assignment || pend.parts.has(id))) endGroup();
         if (!pend) {
           const key = rk || topicKey(g), r = P.reviews[key];
-          pend = { g: grp, scores: [], rk: key, due: !!(r && isDue(r, ts)), parts: new Set(), last: ts };
+          pend = { g: grp, assignment, scores: [], rk: key, due: !!(r && isDue(r, ts)), parts: new Set(), last: ts };
         }
         recordStats(t, sc, ts, o);
         pend.scores.push(sc);
@@ -1223,7 +1233,8 @@
     }
     const files = filesHtml(t);
     const fav = favSet().has(t.id);
-    const note = prefs.notes[t.id] || '';
+    const noteKey = cur.why.type === 'asg' ? cur.pyDraft : t.id;
+    const note = prefs.notes[noteKey] || '';
 
     trainerEl.innerHTML = `
       <div class="task-head">
@@ -1261,7 +1272,7 @@
       </div>`}
       <div class="note-box" id="noteBox"${note ? '' : ' hidden'}>
         <label for="noteText">Заметка к заданию <span>сохраняется сама${SERVER ? ' и видна на любом устройстве' : ''}</span></label>
-        <textarea class="inp" id="noteText" maxlength="2000" rows="3" placeholder="Идея решения, где ошиблись, что повторить…">${esc(note)}</textarea>
+        <textarea class="inp" id="noteText" data-note-key="${esc(noteKey)}" maxlength="2000" rows="3" placeholder="Идея решения, где ошиблись, что повторить…">${esc(note)}</textarea>
       </div>`;
 
     updateTypeButton();
@@ -1670,11 +1681,11 @@
     cur.thinkUntil = Date.now() + thinkSec(t.n) * 1000;
     if (!SERVER) { localOpen(t); return; }
     const c = cur;
-    api('open', { task: t.id }).then(r => {
+    api('open', { task: t.id, assignment: c.why.a?.strict ? 0 : c.pyAssignment, generation: c.why.a?.strict ? undefined : c.assignmentGeneration }).then(r => {
       if (cur !== c || !r) return;
       if (r.think_left != null) cur.thinkUntil = Date.now() + r.think_left * 1000;
       if (r.trap) { cur.trap = r.trap; guardDecorate($('#cond'), r.trap); }     // ловушка «+K» для нейросетей
-      restoreTries(r.tries || {});
+      if (!c.why.a?.strict) restoreTries(r.tries || {});
     }).catch(() => { /* проверка всё равно пройдёт: сервер начнёт отсчёт с первого ответа */ });
   }
   /** Вернулись к заданию после неверной попытки (ушли к другому заданию подборки): попытка не сгорела —
@@ -1702,14 +1713,14 @@
       setFeedback('retry', 'Осталась одна попытка',
         '<div class="fb-note">Первая попытка по этому заданию уже была — исправь ответ и проверь ещё раз.</div>');
     }
-    pkPending.add(cur.task.id);
+    if (pkScope()) pkPending.add(cur.pyDraft);
     renderActions();
   }
   const thinkLeft = () => (cur && cur.thinkUntil ? Math.max(0, Math.ceil((cur.thinkUntil - Date.now()) / 1000)) : 0);
 
   function payloadFor(obj, extra) {
     const rk = cur.group ? cur.revKey : (cur.why.type === 'review' ? cur.why.r.key : '');
-    return Object.assign({ task: obj.id, reason: cur.why.type, rk, spent_ms: Date.now() - cur.started, away: cur.away || 0,
+    return Object.assign({ task: obj.id, assignment: cur.pyAssignment, generation: cur.assignmentGeneration, reason: cur.why.type, rk, spent_ms: Date.now() - cur.started, away: cur.away || 0,
       away_sec: Math.round(cur.awaySec || 0), back_sec: cur.backAt ? (Date.now() - cur.backAt) / 1000 : null, paste: cur.paste ? 1 : 0 }, extra);
   }
   async function callCheck(obj, extra) {              // может выбросить ошибку сети
@@ -1751,6 +1762,7 @@
   function armHidden(root, obj, onShown) {
     const el = root && root.querySelector('.hidden-ans');
     if (!el) return;
+    const owner = cur;
     const txt = el.querySelector('.ha-text'), btn = el.querySelector('.ha-btn');
     let iv = null;
     const tick = () => {
@@ -1772,7 +1784,7 @@
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       try {
-        const r = SERVER ? await api('reveal', { task: obj.id }) : localReveal(obj);
+        const r = SERVER ? await api('reveal', { task: obj.id, assignment: owner.pyAssignment, generation: owner.assignmentGeneration }) : localReveal(obj);
         if (!el.isConnected) return;
         if (r.hidden) {
           el.dataset.until = Date.now() + r.hidden.wait * 1000;
@@ -1831,7 +1843,7 @@
     if (!cur || cur.done || busy) return;
     const c = cur, task = c.task.id;
     try {
-      const h = await api('hint', { task });
+      const h = await api('hint', { task, assignment: c.pyAssignment, generation: c.assignmentGeneration });
       if (cur !== c || cur.done) return;
       cur.hints = (cur.hints || []).concat([h]);
       renderActions();
@@ -2124,22 +2136,22 @@
       return;
     }
     const t0 = pick.task;
-    if (cur && cur.task && cur.task.id !== t0.id && !pick.back) {
-      backStack.push(cur.task.id);
+    const a = pick.why.type === 'asg' ? pick.why.a : null;
+    const prevSet = cur?.why.a?.id;
+    if (cur && !pick.back && (cur.task.id !== t0.id || prevSet !== a?.id)) {
+      backStack.push({ id: cur.task.id, set: prevSet, at: cur.started });
       if (backStack.length > 50) backStack.shift();
     }
     const revKey = pick.why.type === 'review' ? pick.why.r.key : topicKey(t0);
     const rv = P.reviews[revKey];
-    const a = pick.why.type === 'asg' && pick.why.a;
-    let work = a && !a.course && !a.duel ? a : null;
-    if (work && !work.strict) {
-      const state = pkState(t0.id, pkFirst(work));
-      if (state && state[0] !== 'pend') work = null;    // новый разбор уже оценённой задачи
-    }
+    // Оценка может быть зачтена из общей тренировки. Открытие задания в работе
+    // всегда использует её собственный черновик, независимо от этой оценки.
+    const work = a && !a.course && !a.duel ? a : null;
+    const setScopeKey = a && !work ? String(a.id) : undefined;
     cur = {
       task: t0, why: pick.why, attempt: 0, answers: [], done: false, started: Date.now(),
-      pyAssignment: work ? work.id : 0,
-      pyDraft: work ? `work:${work.id}:${work.started || work.created}:${t0.id}` : trainingDraft(t0.id, pick.resume),
+      pyAssignment: work ? work.id : 0, assignmentGeneration: work?.created,
+      pyDraft: work ? workDraftKey(work, t0.id) : trainingDraft(t0.id, setScopeKey),
       revKey, revDue: !!(rv && isDue(rv, Date.now())),
       group: !!t0.parts,
       shape: t0.parts ? null : shapeOf(t0),
@@ -2155,10 +2167,10 @@
     renderTopbar();
   }
 
-  function next() {
+  function next(assignmentEntry) {
     abandonCurrent();
     if (cur) lastNum = cur.task.n;
-    show(pickNext(cur && cur.task.id));
+    show(pickNext(assignmentEntry === true ? null : cur?.task.id));
   }
 
   // ═══════ src/app/03-forecast-course.js
@@ -2622,7 +2634,7 @@
     ui.asg = a.id;
     save();
     renderSidebar();
-    if (!cur || cur.done || cur.task.id !== t.id || courseShown) show({ task: t, why: { type: 'asg', a } });
+    if (!cur || cur.done || cur.task.id !== t.id || cur.why.a?.id !== a.id || courseShown) show({ task: t, why: { type: 'asg', a } });
     navPush({ v: 'task', set: a.id, id: t.id });
   }
   window.addEventListener('popstate', e => {
@@ -2646,6 +2658,7 @@
       else if (st.v === 'tourpage') tourOpen();
       else if (st.v === 'exams') openExamsPage();
       else if (st.v === 'history') openHistory();
+      else if (st.v === 'past' && byId.has(partToGroup.get(st.id) || st.id)) openPast(st.id, false, st.set, st.at);
       else if (st.v === 'exam' && st.id) openExamReview(st.id);
       else if (st.v === 'lesson') openLesson(st.n);
       else if (st.v === 'pyc') openPyc();
@@ -3026,7 +3039,7 @@
       ui.asg = asgId;
       save();
       renderSidebar();
-      next();
+      next(true);
       return;
     }
     if (s === 'fav' && !prefs.fav.length) {
@@ -3200,7 +3213,6 @@
     renderSidebar();
   }
 
-  let noteTimer = null;
   function saveNote(id, text) {
     text = text.slice(0, 2000);
     if (text.trim()) prefs.notes[id] = text;
@@ -3240,23 +3252,36 @@
   }
 
   /** Открыть прошлое задание (из истории или кнопкой «←»), чтобы решить его ещё раз. */
-  function openPast(id, back) {
+  function openPast(id, back, setId, openedAt) {
     const gid = partToGroup.get(id) || id;
     const t = byId.get(gid);
     if (!t) { toast('Этого задания больше нет в банке'); return; }
+    const previousSet = setId != null ? asgOf(setId) : null;
+    if (setId != null && (!previousSet?.tasks.includes(t.id) || openedAt < Math.floor(previousSet.created * 1000))) {
+      toast('Эта работа больше недоступна.');
+      return false;
+    }
     if (!leaveExam()) return;
     if (isNarrow()) setSideOpen(false);
     abandonCurrent();
     if (cur) lastNum = cur.task.n;
-    // выбрана сданная (или не начатая) самостоятельная — show() показал бы её экран результата вместо задания
-    if (wkScope() && !wkLive()) { ui.scope = scopeOf(t.n); save(); }
-    show({ task: t, why: { type: 'history', last: (P.tasks[gid] || {}).last }, back });
+    if (previousSet && !wkLive()) {
+      ui.scope = 'asg';
+      ui.asg = previousSet.id;
+      save();
+      show({ task: t, why: { type: 'asg', a: previousSet }, back });
+    } else {
+      if (ui.scope === 'asg' && !wkLive()) { ui.scope = scopeOf(t.n); save(); }
+      show({ task: t, why: { type: 'history', last: (P.tasks[gid] || {}).last }, back });
+    }
     renderSidebar();
+    return true;
   }
   function goBack() {
     while (backStack.length) {
-      const id = backStack.pop();
-      if (!cur || id !== cur.task.id) { openPast(id, true); return; }
+      const { id, set, at } = backStack.pop();
+      if (cur && id === cur.task.id && set === cur.why.a?.id) continue;
+      if (openPast(id, true, set, at)) return;
     }
   }
 
@@ -3344,7 +3369,7 @@
         <span class="num-badge sm${badgeCls(e.n)}">${numLabel(e.n)}</span>
         <span class="hist-snip">${e.a && histFilter !== 'asg' ? '<span class="hist-asg" title="Из подборки учителя">📚</span> ' : ''}${t ? esc(plainText(t) || [clusterName(t) || t.topic, t.sn ? '#' + t.sn : ''].filter(Boolean).join(' · ')) : '<span class="fm-muted">задание удалено из банка</span>'}</span>
         <span class="chip ${cls}">${txt}</span>
-        ${t ? `<button type="button" class="btn hist-open" data-open="${esc(e.id)}">Открыть</button>` : '<span></span>'}
+        ${t ? `<button type="button" class="btn hist-open" data-open="${esc(e.id)}"${e.assignment > 0 ? ` data-work="${esc(e.assignment)}" data-when="${esc(e.t)}"` : ''}>Открыть</button>` : '<span></span>'}
       </div>`;
     }).join('');
     $('#scopeInfo').innerHTML = '<span class="scope-title">История</span>';
@@ -3368,7 +3393,10 @@
     if (hf) { histFilter = hf.dataset.hf; histLimit = 100; renderHistory(); return; }
     if (e.target.closest('[data-hmore]')) { histLimit += 100; renderHistory(); return; }
     const ho = e.target.closest('[data-open]');
-    if (ho) { openPast(ho.dataset.open); navPush({ v: 'past', id: ho.dataset.open }); }   // «Назад» вернёт в историю
+    if (ho) {
+      const id = ho.dataset.open, set = Number(ho.dataset.work) || undefined, at = Number(ho.dataset.when) || undefined;
+      if (openPast(id, false, set, at)) navPush({ v: 'past', id, set, at });
+    }
   });
 
   // ═══════ src/app/05-exam.js
@@ -3441,6 +3469,12 @@
     }
     return items;
   }
+  function examPythonDraft(exam, taskId) {
+    if (!exam?.id || exam.items[exam.cur]?.id !== taskId) return null;
+    const occurrence = exam.items.slice(0, exam.cur).filter(item => item.id === taskId).length;
+    // Первый экземпляр сохраняет ключ прежних версий, в том числе после перезагрузки страницы.
+    return occurrence ? `exam-slot:${exam.id}:${occurrence}:${taskId}` : `exam:${exam.id}:${taskId}`;
+  }
   const examKeys = t => (t.parts ? t.parts.map(p => p.id) : [t.id]);
   const hasExamAnswer = x => {
     const t = byId.get(x.id);
@@ -3498,16 +3532,19 @@
   async function beginExam(kege) {
     const started = Date.now();
     let items = SERVER ? [] : pickVariant();
-    let id = 'local-' + Date.now(), limit = RULES.exam_sec;
+    let id, limit = RULES.exam_sec;
     if (SERVER) {
       try {
         const r = await api('exam/start', {});
         id = r.exam_id;
         limit = r.limit || limit;
         // вариант собирает сервер: проверяются и показываются ответы только выданных заданий
-        items = (r.items || []).filter(x => byId.get(x.id)).map(x => ({ id: x.id, n: byId.get(x.id).n, trap: x.trap || null }));
+        items = (r.items || []).flatMap((x, slot) => {
+          const task = byId.get(x.id);
+          return task ? [{ id: x.id, n: task.n, trap: x.trap || null, slot }] : [];
+        });
       } catch (e) { netError(e); return; }
-    }
+    } else id = 'local-' + (window.crypto?.randomUUID?.() || started + '-' + Math.random());
     if (!items.length) { toast('В банке нет заданий для варианта'); return; }
     abandonCurrent();
     leaveCourse();                         // со страницы «Мои варианты» — прямо в вариант
@@ -3658,13 +3695,14 @@
   }
 
   function renderExam() {
+    const exam = EX;
     const all = EX.items.map(x => byId.get(x.id)).filter(Boolean);
-    if (needHtml(all)) { htmlWait(all, () => { if (EX.items.length) renderExam(); }); return; }   // условия всего варианта — разом
-    if (EX.kege) return renderKege();
-    document.body.classList.remove('kege-on');
+    if (needHtml(all)) { htmlWait(all, () => { if (EX === exam && examShown) renderExam(); }); return; }
     const it = EX.items[EX.cur];
     const t = byId.get(it.id);
     if (!t) { EX.items.splice(EX.cur, 1); EX.cur = 0; saveExam(); if (EX.items.length) renderExam(); return; }
+    if (EX.kege) return renderKege();
+    document.body.classList.remove('kege-on');
     const last = EX.cur === EX.items.length - 1;
     const nav = EX.items.map((x, i) => `<button type="button" class="ex-nav-btn${i === EX.cur ? ' on' : ''}${answeredItem(x) ? ' done' : ''}${HAS_GROUPS && x.n === 19 ? ' wide' : ''}" data-i="${i}" title="Задание ${numLabel(x.n)}${answeredItem(x) ? ' — есть ответ' : ''}">${numLabel(x.n)}</button>`).join('');
     const answerHtml = t.parts
@@ -3744,21 +3782,27 @@
     const left = EX.items.filter(x => !answeredItem(x)).length;
     const unsaved = EX.kege && kgDirty() ? 'Ответ на текущее задание не сохранён и не засчитается. ' : '';
     if (!auto && !confirm(unsaved + (left ? `Без ответа заданий: ${left}. Завершить вариант и узнать результат?` : 'Завершить вариант и узнать результат?'))) return;
-    EX.finishing = true;
+    const done = EX;
+    done.finishing = true;
     clearTimeout(exSaveTimer);
     const list = examAnswerList();
     let res;
     try {
-      res = SERVER ? await api('exam/finish', { exam_id: EX.id, answers: list }) : localExamResult(list);
+      if (SERVER) {
+        await pyFlushBeforeFinish(done.deadline);
+        if (EX !== done) return;
+        res = await api('exam/finish', { exam_id: done.id, answers: list });
+        if (EX !== done) return;
+      } else res = localExamResult(list);
       if (res && res.expired) toast('Время вышло. Учтены ответы, сохранённые на сервере до окончания варианта', 6000);
       if (res && res.game) setTimeout(() => onGame(res.game), 800);
     } catch (e) {
-      EX.finishing = false;
+      if (EX !== done) return;
+      done.finishing = false;
       netError(e);
       return;
     }
     clearInterval(exTimer);
-    const done = EX;
     EX = null;
     examShown = false;
     document.body.classList.remove('kege-on');
@@ -4002,14 +4046,7 @@
       if (st) st.textContent = `отвечено ${EX.items.filter(answeredItem).length} из ${EX.items.length}`;
       return;
     }
-    if (e.target.id === 'noteText' && cur) {
-      const id = cur.task.id, text = e.target.value;
-      clearTimeout(noteTimer);
-      noteTimer = setTimeout(() => saveNote(id, text), 600);
-    }
-  });
-  trainerEl.addEventListener('focusout', e => {
-    if (e.target.id === 'noteText' && cur) { clearTimeout(noteTimer); saveNote(cur.task.id, e.target.value); }
+    if (e.target.id === 'noteText') saveNote(e.target.dataset.noteKey, e.target.value);
   });
 
   $('#scopeInfo').addEventListener('click', e => { if (e.target.id === 'exQuit') quitExam(); });
@@ -4149,7 +4186,7 @@
   let answerWriteSequence = 0;
   let answerWriteSession = 0;
   if (typeof window !== 'undefined') window.addEventListener?.('egeshka:session-ended', () => { answerWriteSession++; });
-  async function api(path, body, method) {
+  async function api(path, body, method, keepalive = false) {
     if (body && /^(check|reveal|asg\/(answer|finish|lab13\/answer)|exam|duel\/(finish|surrender)|tour\/(finish|surrender))/.test(path)) localWriteAt = Date.now();
     const headers = { 'Content-Type': 'application/json' };
     if (student) headers['X-Token'] = student.token;
@@ -4160,7 +4197,7 @@
     notify('pending');
     let r;
     try { r = await fetch('api/' + path, {
-      method: method || (body ? 'POST' : 'GET'), headers, body: body ? JSON.stringify(body) : undefined,
+      method: method || (body ? 'POST' : 'GET'), headers, keepalive, body: body ? JSON.stringify(body) : undefined,
     }); } catch (error) { notify('error'); throw error; }
     let data = {};
     try { data = await r.json(); } catch (e) {
@@ -4170,6 +4207,7 @@
       notify('error');
       const err = new Error(data.error || r.statusText);
       err.status = r.status;
+      if (path === 'solution' && body?.draft && r.status === 409) err.draft = data;
       throw err;
     }
     notify((path === 'check' && data.final === false) || data.expired ? 'accepted' : 'saved');
@@ -4633,7 +4671,8 @@
     BD.saveT = 0;
     if (!BD.task) return;
     const id = BD.task.id;
-    let idx = (readJSON(BD_INDEX) || []).filter(x => x !== id);
+    const indexKey = BD.task.index;
+    let idx = (readJSON(indexKey) || []).filter(x => x !== id);
     if (BD.strokes.length) {
       idx.push(id);
       while (idx.length > BD_KEEP) { const old = idx.shift(); try { storage && storage.removeItem(bdKey(old)); } catch (e) {} }
@@ -4648,7 +4687,7 @@
     } else {
       try { storage && storage.removeItem(bdKey(id)); } catch (e) {}
     }
-    writeJSON(BD_INDEX, idx);
+    writeJSON(indexKey, idx);
   }
   const bdSaveSoon = () => { clearTimeout(BD.saveT); BD.saveT = setTimeout(bdSave, 400); };
   const bdInk = c => (c === 'ink' ? getComputedStyle(document.body).getPropertyValue('--text').trim() || '#888' : c);
@@ -4938,7 +4977,7 @@
     } else if (id === 'bdImg') {
       const imgs = $$('#cond img').filter(i => i.complete && i.naturalWidth);
       if (!imgs.length) { toast('В условии нет картинок. Свою можно вставить на доску через Ctrl+V или перетащить.', 5000); return; }
-      bdInsert(imgs.map(i => i.currentSrc || i.src));
+      bdInsert(BD.task, imgs.map(i => i.currentSrc || i.src));
     } else if (id === 'bdLonger') {
       const sh = $('#bdSheet');
       BD.minH = Math.max(BD.minH, $('#bdCanvas').clientHeight) + Math.max(400, sh.clientHeight);
@@ -4988,8 +5027,8 @@
     });
   }
   /** Вставить картинки на доску: в точку (x, y) или в верх видимой части листа, одну под другой. */
-  async function bdInsert(srcs, x, y) {
-    if (!bdOpen() || !srcs.length) return;
+  async function bdInsert(task, srcs, x, y) {
+    if (!bdOpen() || task !== BD.task || !srcs.length) return;
     bdTextCommit();
     const sh = $('#bdSheet');
     let px = x != null ? x : 10, py = y != null ? y : sh.scrollTop + 10;
@@ -4997,6 +5036,7 @@
     for (const src of srcs.slice(0, 6)) {
       let d;
       try { d = await bdImageData(src); } catch (e) { toast('Эту картинку не получилось вставить — сохраните её на компьютер и перетащите файл на доску', 5000); continue; }
+      if (!bdOpen() || task !== BD.task) return;
       const maxW = Math.max(60, sh.clientWidth - 20 - px);
       const k = Math.min(1, maxW / d.w);
       const st = { k: 'img', x: px, y: py, iw: Math.round(d.w * k), ih: Math.round(d.h * k), src: d.data };
@@ -5032,8 +5072,9 @@
     const got = bdGrab(e.clipboardData);
     if (!got.files.length && !/<img/i.test(got.html)) return;            // обычный текст — не наше дело
     e.preventDefault();
+    const task = BD.task;
     const srcs = await bdSourcesOf(got);
-    if (srcs.length) bdInsert(srcs);
+    if (srcs.length) bdInsert(task, srcs);
   });
   $('#bdSheet').addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; $('#bdSheet').classList.add('drop'); });
   $('#bdSheet').addEventListener('dragleave', () => $('#bdSheet').classList.remove('drop'));
@@ -5041,8 +5082,9 @@
     e.preventDefault();
     $('#bdSheet').classList.remove('drop');
     const [x, y] = bdPos(e);
+    const task = BD.task;
     const srcs = await bdSourcesOf(bdGrab(e.dataTransfer));
-    if (srcs.length) bdInsert(srcs, Math.max(0, x - 20), Math.max(0, y - 20));
+    if (srcs.length) bdInsert(task, srcs, Math.max(0, x - 20), Math.max(0, y - 20));
     else toast('Перетащите картинку — например, рисунок из условия задания', 3500);
   });
 
@@ -5167,36 +5209,60 @@
     if (!bdOpen()) return;
     $$('#bdBtn').forEach(b => b.classList.add('on'));
     const t = pyTaskNow();
-    const id = t ? t.id : 'free';
+    const id = drawingScope(t);
     if (BD.task && BD.task.id === id) { bdRedraw(); return; }
     bdTextCommit();
     if (BD.task) bdSave();
-    BD.task = t ? { id: t.id, n: t.n } : { id: 'free' };
+    BD.drawing = null;
+    BD.task = { id, index: student ? BD_INDEX + '.' + student.sid : BD_INDEX };
     bdLoad(id);
     $('#bdTask').textContent = t ? `задание ${numLabel(t.n)}` : 'черновик';
     $('#bdSheet').scrollTop = 0;
     bdRedraw();
   }
-  window.addEventListener('beforeunload', () => { if (BD.saveT) bdSave(); });
+  window.addEventListener('pagehide', () => { if (bdOpen()) { bdTextCommit(); bdSave(); } });
+
+  function drawingScope(t, slide) {
+    const scope = slide || (t && pyDraftFor(t));
+    // Retain the original offline board keys. Signed-in drawings always have an owner.
+    if (!student && !SERVER && (!scope || scope.startsWith('training:'))) return t?.id || 'free';
+    return (student?.sid ?? 'local') + ':' + (scope || t?.id || 'free');
+  }
 
   // ═══════ src/app/09-python.js
   // ------------------------------------------------------------ Python в браузере
   // Настоящий CPython (Pyodide) в отдельном потоке: math, itertools, functools, ipaddress, re, string, collections…
   // Файлы задания лежат рядом с кодом — open('17.txt') работает. Черепашка для №6 рисует на холсте.
   const PY_BTN = '<button type="button" class="icon-btn py-btn" id="pyBtn" title="Решить на Python прямо здесь">Python</button>';
-  const PY = { worker: null, ready: false, running: false, task: null, draft: null, revision: 0, attTimer: null, sent: {} };
+  const PY = { worker: null, ready: false, running: false, task: null, draft: null, revision: 0, sent: {} };
+  const pyAttachments = new Map();
   const pyOpen = () => !$('#pyDock').hidden;
-  const pyTaskNow = () => (courseShown && pageKind === 'pyc' ? PYC_PY
+  const pyTaskNow = () => (courseShown && (pageKind === 'pyc' || (DECK && pageKind === null)) ? PYC_PY
     : (examShown && EX ? byId.get((EX.items[EX.cur] || {}).id) : cur && cur.task)) || null;
 
   // ------------------------------------------------------------ маркер поверх условия
   // Рисунки — штрихи в долях ширины условия (при смене ширины окна не съезжают); у каждого задания свои,
-  // живут до перезагрузки страницы. Ластик стирает штрих целиком.
+  // сохраняются на устройстве для этого ученика и работы. Ластик стирает штрих целиком.
   const MARK_BTN = '<button type="button" class="icon-btn mark-btn" id="markBtn" title="Маркер — рисовать поверх условия" aria-pressed="false">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>Маркер</span></button>';
   const MARK_COLORS = [['#ef4444', 'Красный'], ['#3b82f6', 'Синий'], ['#22c55e', 'Зелёный']];
   const MARK = { on: false, tool: 'pen', color: MARK_COLORS[0][0], strokes: new Map(), cv: null, cond: null, key: null, ro: null, drawing: null };
   const markStrokes = () => { if (!MARK.strokes.has(MARK.key)) MARK.strokes.set(MARK.key, []); return MARK.strokes.get(MARK.key); };
+  function markSave(key) {
+    const strokes = MARK.strokes.get(key);
+    if (strokes) writeJSON('egeTrainer.mark.' + key, strokes);
+  }
+  window.addEventListener('pagehide', () => { if (MARK.drawing) markSave(MARK.key); });
+  window.addEventListener('egeshka:session-ended', () => {
+    if (bdOpen()) toggleBoard(false);
+    BD.task = null; BD.drawing = null; BD.strokes = [];
+    if (MARK.drawing) markSave(MARK.key);
+    MARK.ro?.disconnect();
+    MARK.cv?.remove();
+    MARK.drawing = MARK.key = MARK.cv = MARK.cond = null;
+    MARK.strokes.clear();
+    markSetOn(false);
+  });
 
   function markRedraw() {
     const cv = MARK.cv, cond = MARK.cond;
@@ -5223,10 +5289,16 @@
     // слайд курса или условие задания; у каждого слайда свой рисунок
     const stage = courseShown && DECK && $('#crsDeck .crs-stage');
     const cond = stage || $('#cond'), t = stage ? null : pyTaskNow();
-    const key = stage ? `deck:${DECK.n}:${deckI}` : t && t.id;
+    const key = stage ? drawingScope(null, `deck:${DECK.n}:${deckI}`) : t && drawingScope(t);
     if (!cond || !key) { MARK.cv = MARK.cond = null; return; }
     if (MARK.cond === cond && MARK.cv && MARK.cv.isConnected && MARK.key === key) return;
+    if (MARK.drawing) markSave(MARK.key);
     if (MARK.cv && MARK.cv.isConnected) MARK.cv.remove();
+    if (!MARK.strokes.has(key)) {
+      const saved = readJSON('egeTrainer.mark.' + key);
+      if (Array.isArray(saved)) MARK.strokes.set(key, saved);
+    }
+    MARK.drawing = null;
     MARK.key = key; MARK.cond = cond;
     cond.classList.add('mark-host');
     const cv = document.createElement('canvas');
@@ -5255,16 +5327,24 @@
   function markDown(e) {
     if (!MARK.on) return;
     e.preventDefault();
-    MARK.cv.setPointerCapture(e.pointerId);
+    const canvas = MARK.cv, key = MARK.key;
+    canvas.setPointerCapture(e.pointerId);
     const pt = markPoint(e);
     if (MARK.tool === 'eraser') { MARK.drawing = 'erase'; markErase(pt); }
     else { MARK.drawing = { c: MARK.color, p: [pt] }; markStrokes().push(MARK.drawing); markRedraw(); }
     const move = ev => {
+      if (MARK.cv !== canvas) return;
       const p = markPoint(ev);
       if (MARK.drawing === 'erase') markErase(p);
       else if (MARK.drawing) { MARK.drawing.p.push(p); markRedraw(); }
     };
-    const up = () => { MARK.drawing = null; MARK.cv.removeEventListener('pointermove', move); MARK.cv.removeEventListener('pointerup', up); MARK.cv.removeEventListener('pointercancel', up); };
+    const up = () => {
+      if (MARK.cv === canvas) MARK.drawing = null;
+      markSave(key);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+    };
     MARK.cv.addEventListener('pointermove', move);
     MARK.cv.addEventListener('pointerup', up);
     MARK.cv.addEventListener('pointercancel', up);
@@ -5293,7 +5373,11 @@
     if (sw) { MARK.color = sw.dataset.mcolor; MARK.tool = 'pen'; markSetOn(true); return; }
     const tl = e.target.closest('[data-mtool]');
     if (tl) {
-      if (tl.dataset.mtool === 'clear') { MARK.strokes.set(MARK.key, []); markRedraw(); return; }
+      if (tl.dataset.mtool === 'clear') {
+        MARK.strokes.set(MARK.key, []);
+        markSave(MARK.key);
+        markRedraw(); return;
+      }
       MARK.tool = MARK.tool === 'eraser' ? 'pen' : 'eraser'; markSetOn(true);
     }
   });
@@ -5301,32 +5385,42 @@
   new MutationObserver(() => { if ($('#cond') && (!MARK.cond || !MARK.cond.isConnected || MARK.cond !== $('#cond'))) markAttach(); })
     .observe(trainerEl, { childList: true });
   const codeKey = id => `egeshka.code.${student ? student.sid : 'local'}.${id}`;
-  // На вкладку нужен только последний незавершённый черновик обычной тренировки.
-  function trainingDraft(tid, resume) {
-    const slot = codeKey('training'), prefix = `training:${tid}:`;
-    const key = prefix + (window.crypto?.randomUUID?.() || Date.now() + '-' + Math.random());
+  function trainingDraft(tid, scope) {
+    if (scope) return `training-scope:${encodeURIComponent(scope)}:${tid}`;
+    const key = `training:${tid}`;
     try {
-      const old = sessionStorage.getItem(slot);
-      if (resume && old?.startsWith(prefix)) return old;
-      if (old) sessionStorage.removeItem(codeKey(old));
-      sessionStorage.setItem(slot, key);
-    } catch (e) { /* редактор остаётся доступен */ }
+      // The old tab kept one attempt-specific draft. It is unambiguously ordinary training.
+      const old = sessionStorage.getItem(codeKey('training'));
+      if (old?.startsWith(key + ':') && readCode(key) === null) {
+        const code = sessionStorage.getItem(codeKey(old));
+        if (code !== null) writeCode(key, code);
+      }
+    } catch (e) { /* the scoped server copy remains available */ }
     return key;
   }
-  const codeStore = id => id.startsWith('training:') ? sessionStorage : localStorage;
-  function readCode(id) { try { return id ? codeStore(id).getItem(codeKey(id)) : null; } catch (e) { return null; } }
+  const codeStore = () => isTemp() ? sessionStorage : localStorage;
+  function readCode(id) {
+    if (!id) return null;
+    try {
+      const store = codeStore(), key = codeKey(id);
+      let value = store.getItem(key);
+      if (value === null && store === sessionStorage) {
+        value = localStorage.getItem(key);     // drafts on shared computers from before session-scoped storage
+        if (value !== null) store.setItem(key, value);
+      }
+      return value;
+    } catch (e) { return null; }
+  }
   function writeCode(id, code) {
     if (!id) return;
     try {
-      const store = codeStore(id);
-      if (code.trim() || id.startsWith('work:')) store.setItem(codeKey(id), code);
-      else store.removeItem(codeKey(id));
+      codeStore().setItem(codeKey(id), code);
     } catch (e) { /* нет места */ }
   }
   function pyDraftFor(t) {
     if (!t) return null;
     if (t.pyc) return t.id;
-    if (examShown && EX) return `exam:${EX.id}:${t.id}`;
+    if (examShown && EX) return examPythonDraft(EX, t.id);
     return cur?.task.id === t.id ? cur.pyDraft : null;
   }
   const editorDraft = () => PY.task && (PY.task.pyc ? PY.task.id : PY.draft);
@@ -5334,9 +5428,11 @@
   // contexts before switching accounts, including checks running in other views.
   function pyDisposeSession() {
     if (editorDraft() && $('#pyCode').value) writeCode(editorDraft(), $('#pyCode').value);
+    pyResetDraftSync();
     ++PY.revision;
     if (PY.worker) PY.worker.terminate();
-    clearTimeout(PY.attTimer);
+    for (const entry of pyAttachments.values()) { clearTimeout(entry.timer); pySendAttachment(entry); }
+    pyAttachments.clear();
     Object.assign(PY, { worker: null, ready: false, running: false, task: null, draft: null, sent: {} });
     resetLearningSession();
     for (const id of ['pyCode', 'pyIn', 'labCode', 'labStdin']) if ($('#' + id)) $('#' + id).value = '';
@@ -5434,7 +5530,7 @@
     $('#pyDock').hidden = !open;
     document.body.classList.toggle('py-open', open);
     $$('#pyBtn').forEach(b => b.classList.toggle('on', open));
-    if (!open) return;
+    if (!open) { pyFlushDrafts(); return; }
     ensureWorker();
     pySync();
     $('#pyCode').focus();
@@ -5445,13 +5541,14 @@
     const t = pyTaskNow();
     const draft = pyDraftFor(t);
     if (PY.task?.id === t?.id && editorDraft() === draft) return;
-    clearTimeout(PY.attTimer);
+    pyFlushDrafts();
     if (PY.running) pyStop();
     PY.task = t;
     PY.draft = draft;
-    const revision = ++PY.revision;
-    $('#pyIn').value = '';
-    $('#pyCode').value = readCode(draft) ?? pyStarter(t);
+    ++PY.revision;
+    $('#pyIn').value = t?.pyc ? readJSON(codeKey('stdin:' + t.id)) ?? t.stdin ?? '' : '';
+    $('#pyCode').value = readCode(draft) ?? (t?.pyc ? t.starter ?? '' : pyStarter(t));
+    pyDraftStatus(null);
     updateGutter();
     $('#pyOut').textContent = '';
     pyStale(false); PY.ran = null;
@@ -5468,22 +5565,10 @@
     $('#pyFiles').innerHTML = files.length
       ? 'Файлы рядом с кодом: ' + files.map(f => `<code>open('${esc(f.name)}')</code>`).join(' ')
       : (t.att || []).length ? 'Файлы этого задания лежат на другом сайте — скачайте их кнопкой под условием.' : '';
-    pyAttState(PY.sent[draft] != null ? 'ok' : 'wait');
-    $('#pyAttach').hidden = !SERVER || !student || !!t.pyc;
-    const assignment = !t.pyc && !examShown && cur?.pyAssignment;
-    if (SERVER && student && assignment && readCode(draft) === null) {
-      // На другом устройстве доступно только решение, уже прикреплённое к этой работе.
-      try {
-        const sid = student.sid;
-        const r = await api(`solution?task=${encodeURIComponent(t.id)}&assignment=${assignment}`);
-        if (!r.code || sid !== student?.sid || revision !== PY.revision || editorDraft() !== draft) return;
-        $('#pyCode').value = r.code;
-        writeCode(draft, r.code);
-        PY.sent[draft] = r.code;
-        pyAttState('ok');
-        updateGutter();
-      } catch (e) { /* можно работать с локальным черновиком */ }
-    }
+    pyAttState(PY.sent[draft] === $('#pyCode').value ? 'ok' : 'wait');
+    $('#pyAttach').hidden = !SERVER || !student || !!t.pyc || examShown || !!draft?.startsWith('training-scope:');
+    const doc = pyDraftDocument(t, draft);
+    if (doc) await pyRestoreDraft(doc);
   }
   /** Код поменяли после запуска — вывод ниже ещё от старого кода: приглушаем его и подсказываем перезапустить. */
   function pyStale(on) {
@@ -5950,17 +6035,26 @@
   $('#pyClose').addEventListener('click', () => togglePy(false));
   $('#pyToBd').addEventListener('click', () => toggleBoard(true));
   $('#pyCode').addEventListener('keydown', editKey);
+  $('#pyIn').addEventListener('input', e => {
+    if (PY.task?.pyc) writeJSON(codeKey('stdin:' + PY.task.id), e.target.value);
+  });
   $('#pyCode').addEventListener('input', () => {
     updateGutter();
     if (!PY.running && PY.ran != null && $('#pyOut').textContent) pyStale($('#pyCode').value !== PY.ran);
-    const t = PY.task, draft = editorDraft(), code = $('#pyCode').value;
+    const draft = editorDraft(), code = $('#pyCode').value;
     ++PY.revision;
     writeCode(draft, code);
-    clearTimeout(PY.attTimer);
-    if (t && PY.sent[draft] != null && code !== PY.sent[draft]) {
-      pyAttState('edit');
-      PY.attTimer = setTimeout(() => { if (editorDraft() === draft) autoAttach(t.id); }, 6000);
-    } else if (t && PY.sent[draft] != null) pyAttState('ok');
+    const doc = pyDocuments.get(draft);
+    if (doc) pyEditDraft(doc, code);
+    if (pyAttachments.has(draft) || PY.sent[draft] != null) {
+      const entry = pyAttachmentEntry(PY.task.id, draft);
+      if (entry) {
+        entry.code = code;
+        clearTimeout(entry.timer);
+        pyAttState(PY.sent[draft] === code ? 'ok' : 'edit');
+        if (code.trim()) entry.timer = setTimeout(() => pySendAttachment(entry), 6000);
+      }
+    }
   });
   $('#pyCode').addEventListener('scroll', syncScroll);
   // курсор переехал — пересчитать подсветку парной скобки
@@ -5989,23 +6083,225 @@
     el.textContent = st === 'ok' ? '📎 Решение прикреплено ✓' : st === 'edit' ? '📎 Изменения прикрепятся сами…' : '📎 прикрепится при проверке';
   }
 
-  /** Код из редактора Python к этому заданию — прикрепить как решение (при «Сдать ответ»). true — прикрепили. */
-  async function autoAttach(tid) {
-    const task = pyTaskNow(), draft = pyDraftFor(task);
-    if (!SERVER || !student || !draft || task.id !== tid) return false;
-    const code = editorDraft() === draft ? $('#pyCode').value : readCode(draft);
-    if (!code || !code.trim()) return false;
-    if (PY.sent[draft] === code) return true;
-    const sid = student.sid;
-    const assignment = (!examShown && cur?.pyAssignment) || 0;
-    try {
-      await api('solution', { task: tid, assignment, code });
-      if (student?.sid !== sid) return false;
-      PY.sent[draft] = code;
-      if (editorDraft() === draft && $('#pyCode').value === code) pyAttState('ok');      return true;
-    } catch (e) { return false; }
+  function pyAttachmentEntry(tid, draft) {
+    const previous = pyAttachments.get(draft);
+    if (previous) return previous;
+    if (!SERVER || !student || !draft || draft.startsWith('training-scope:') || examShown || pyTaskNow()?.pyc || pyDraftFor(pyTaskNow()) !== draft) return null;
+    const target = { task: tid, assignment: cur?.pyAssignment || 0 };
+    const work = cur?.why?.a;
+    if (target.assignment && (work?.started || work?.created)) target.generation = work.started || work.created;
+    const entry = { draft, sid: student.sid, target };
+    pyAttachments.set(draft, entry);
+    return entry;
   }
 
+  async function pySendAttachment(entry) {
+    clearTimeout(entry.timer);
+    if (entry.sending) return entry.sending;
+    const valid = () => student?.sid === entry.sid && pyAttachments.get(entry.draft) === entry;
+    entry.sending = (async () => {
+      while (valid() && entry.code?.trim()) {
+        const code = entry.code;
+        if (PY.sent[entry.draft] === code) return true;
+        try {
+          const result = await api('solution', { ...entry.target, code });
+          if (!result.ok || !valid()) return false;
+          PY.sent[entry.draft] = code;
+          if (editorDraft() === entry.draft && $('#pyCode').value === code) pyAttState('ok');
+        } catch (_) { return false; }
+      }
+      return false;
+    })();
+    try { return await entry.sending; } finally { entry.sending = null; }
+  }
+
+  /** Only checking an answer attaches a private draft to the teacher's journal. */
+  async function autoAttach(tid) {
+    const task = pyTaskNow(), draft = pyDraftFor(task);
+    if (task?.id !== tid) return false;
+    const code = editorDraft() === draft ? $('#pyCode').value : readCode(draft);
+    if (!code?.trim()) return false;
+    const entry = pyAttachmentEntry(tid, draft);
+    if (!entry) return false;
+    entry.code = code;
+    return pySendAttachment(entry);
+  }
+
+  // ═══════ src/app/09a-python-drafts.js
+  // The local copy is synchronous. A server draft is private to this exercise and work;
+  // only autoAttach submits a solution to the teacher.
+  const pyDocuments = new Map();
+  function pyDraftDocument(task, key) {
+    if (!SERVER || !student || !key || task.pyc || key.startsWith('training-scope:')) return null;
+    if (pyDocuments.has(key)) return pyDocuments.get(key);
+    const target = { task: task.id, assignment: 0 };
+    if (examShown && EX) {
+      if (String(EX.id).startsWith('local-')) return null;
+      target.exam = EX.id;
+      const slot = EX.items[EX.cur]?.slot;
+      if (Number.isInteger(slot)) target.slot = slot;
+    } else if (cur?.pyAssignment) {
+      target.assignment = cur.pyAssignment;
+      const work = cur.why?.a;
+      if (work?.started || work?.created) target.generation = work.started || work.created;
+    }
+    const code = readCode(key);
+    let saved;
+    try { saved = JSON.parse(codeStore().getItem(codeKey('draft-sync:' + key))); } catch (_) { /* unavailable */ }
+    const doc = { key, target, sid: student.sid, code, base: saved?.base, dirty: saved?.dirty ?? (code !== null) };
+    pyDocuments.set(key, doc);
+    return doc;
+  }
+
+  function pyOwnDraft(doc) { return student?.sid === doc.sid && pyDocuments.get(doc.key) === doc; }
+
+  function pyRememberDraft(doc) {
+    if (readCode(doc.key) !== doc.code) return;
+    try { codeStore().setItem(codeKey('draft-sync:' + doc.key), JSON.stringify({ base: doc.base, dirty: doc.dirty })); }
+    catch (_) { /* keep in memory */ }
+  }
+
+  function pyDraftStatus(doc) {
+    const el = $('#pyDraftStatus');
+    if (doc && (!pyOwnDraft(doc) || editorDraft() !== doc.key)) return;
+    el.hidden = !doc;
+    if (!doc) return;
+    if (doc.conflict) {
+      el.innerHTML = 'На сервере другая версия. <button type="button" class="link-btn" data-draft-choice="local">Сохранить мой код</button> · <button type="button" class="link-btn" data-draft-choice="remote">Открыть серверный</button>';
+    } else if (doc.failed) {
+      const local = doc.code !== null && readCode(doc.key) === doc.code;
+      const status = local ? 'Черновик на устройстве' : 'Нет связи с сервером';
+      el.innerHTML = status + ' · <button type="button" class="link-btn" data-draft-choice="retry">Повторить синхронизацию</button>';
+    } else {
+      el.textContent = doc.dirty ? 'Сохраняю черновик…' : doc.base != null ? 'Черновик сохранён' : '';
+      el.hidden = !el.textContent;
+    }
+  }
+
+  function pyAdoptDraft(doc, remote) {
+    doc.base = remote.ts;
+    doc.dirty = false;
+    if (remote.ts !== null || remote === doc.conflict) {
+      doc.code = remote.code;
+      writeCode(doc.key, doc.code);
+      if (editorDraft() === doc.key && $('#pyCode').value !== doc.code) {
+        ++PY.revision;
+        $('#pyCode').value = doc.code;
+        updateGutter();
+      }
+    }
+    pyRememberDraft(doc);
+    if (remote.attached && doc.code) {
+      PY.sent[doc.key] = doc.code;
+      if (editorDraft() === doc.key) pyAttState('ok');
+    } else if (editorDraft() === doc.key && PY.sent[doc.key] !== doc.code) {
+      pyAttState('wait');
+    }
+  }
+
+  async function pyRestoreDraft(doc) {
+    if (!pyOwnDraft(doc)) return;
+    if (doc.loading || doc.sending) return doc.loading || doc.sending;
+    if (doc.conflict) { pyDraftStatus(doc); return; }
+    const query = new URLSearchParams({ ...doc.target, draft: 1 });
+    doc.loading = (async () => {
+      try {
+        const remote = await api('solution?' + query);
+        if (!pyOwnDraft(doc)) return;
+        if (typeof remote.code !== 'string' || !(remote.ts === null || Number.isFinite(remote.ts))) throw Error();
+        doc.failed = false;
+        if (!doc.dirty || doc.code === remote.code && remote.ts !== null) pyAdoptDraft(doc, remote);
+        else if (remote.ts !== null && doc.base !== remote.ts) doc.conflict = remote;
+        else doc.base = remote.ts;
+      } catch (_) { if (pyOwnDraft(doc)) doc.failed = true; }
+      finally { doc.loading = null; }
+    })();
+    await doc.loading;
+    if (!pyOwnDraft(doc)) return;
+    pyDraftStatus(doc);
+    if (doc.dirty && !doc.failed && !doc.conflict) return pySendDraft(doc);
+  }
+
+  async function pySendDraft(doc, keepalive = false) {
+    clearTimeout(doc.timer);
+    if (!pyOwnDraft(doc) || !doc.dirty || doc.conflict || doc.failed) return;
+    if (doc.sending || doc.loading) return doc.sending || doc.loading;
+    if (doc.base === undefined) return pyRestoreDraft(doc);
+    const code = doc.code;
+    doc.sending = (async () => {
+      try {
+        const result = await api('solution', { ...doc.target, draft: true, base_ts: doc.base, code }, 'POST', keepalive);
+        if (!pyOwnDraft(doc)) return;
+        if (!result.ok || !Number.isFinite(result.ts)) throw Error();
+        doc.base = result.ts;
+        doc.dirty = doc.code !== code;
+        pyRememberDraft(doc);
+      } catch (error) {
+        if (!pyOwnDraft(doc)) return;
+        if (typeof error.draft?.code === 'string' && (Number.isFinite(error.draft.ts) || error.draft.ts === null)) doc.conflict = error.draft;
+        else doc.failed = true;
+      } finally { doc.sending = null; }
+    })();
+    await doc.sending;
+    if (!pyOwnDraft(doc)) return;
+    pyDraftStatus(doc);
+    if (doc.dirty && !doc.failed && !doc.conflict) return pySendDraft(doc, keepalive);
+  }
+
+  function pyEditDraft(doc, code) {
+    doc.code = code;
+    doc.dirty = true;
+    doc.failed = false;
+    pyRememberDraft(doc);
+    pyDraftStatus(doc);
+    clearTimeout(doc.timer);
+    doc.timer = setTimeout(() => pySendDraft(doc), 650);
+  }
+
+  async function pyFlushDrafts(keepalive = false) {
+    const pending = Array.from(pyDocuments.values()).filter(doc => doc.dirty);
+    await Promise.all(pending.map(async doc => {
+      while (pyOwnDraft(doc) && doc.dirty && !doc.failed && !doc.conflict) {
+        await pySendDraft(doc, keepalive);
+      }
+    }));
+  }
+
+  async function pyFlushBeforeFinish(deadline) {
+    const saving = pyFlushDrafts(true);
+    const wait = deadline ? Math.min(1200, deadline - Date.now() - 2000) : 1200;
+    if (wait <= 0) return;
+    let timer;
+    try {
+      await Promise.race([saving, new Promise(resolve => { timer = setTimeout(resolve, wait); })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  function pyResetDraftSync() {
+    pyFlushDrafts(true);
+    for (const doc of pyDocuments.values()) clearTimeout(doc.timer);
+    pyDocuments.clear();
+    pyDraftStatus(null);
+  }
+
+  $('#pyDraftStatus').addEventListener('click', e => {
+    const choice = e.target.closest('[data-draft-choice]')?.dataset.draftChoice;
+    const doc = pyDocuments.get(editorDraft());
+    if (!choice || !doc) return;
+    doc.failed = false;
+    if (choice === 'retry') { pyRestoreDraft(doc); return; }
+    const remote = doc.conflict;
+    if (!remote) return;
+    if (choice === 'remote') pyAdoptDraft(doc, remote);
+    doc.conflict = null;
+    if (choice === 'local') { doc.base = remote.ts; pyRememberDraft(doc); pySendDraft(doc); }
+    pyDraftStatus(doc);
+  });
+  window.addEventListener('online', () => {
+    for (const doc of pyDocuments.values()) if (doc.failed) { doc.failed = false; pyRestoreDraft(doc); }
+  });
+  window.addEventListener('pagehide', () => pyFlushDrafts(true));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pyFlushDrafts(true); });
   // ═══════ src/app/10-levels-league.js
   // ------------------------------------------------------------ уровни, опыт, достижения
   // Опыт считает сервер по журналу: за первое решение задания (сложнее номер — больше), за дневную пятёрку,
@@ -7298,7 +7594,7 @@
   // ------------------------------------------------------------ задания от учителя
   let ASG = [], ASG_IN_CLASS = false;
   let ASG_ERROR = false, asgLoadVersion = 0;
-  function resetAssignments() { ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false; ++asgLoadVersion; }
+  function resetAssignments() { pkPending.clear(); backStack.length = 0; ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false; ++asgLoadVersion; }
   const fmtDay = ms => { const d = new Date(ms); return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`; };
   function asgOf(id) { return ASG.find(a => a.id === id) || (COURSE_OK && courseSet(id)) || null; }
   /** Нерешённые задания подборки: по данным сервера и по ответам, данным уже на этой странице. */
@@ -7309,6 +7605,7 @@
     const since = (a.created || 0) * 1000;
     const until = Math.min(a.closed || Infinity, a.due || Infinity) * 1000;
     for (const e of P.log) {
+      if (!a.duel && !a.course && e.assignment !== a.id) continue;
       if ((e.s > 0 || a.duel) && e.t >= since && e.t <= until && !e.b && !e.x) done.add(e.id);
     }
     for (const id of a.tasks) {
@@ -7724,9 +8021,14 @@
     $('#wkStart').addEventListener('click', async e => {
       e.target.disabled = true;
       wkFullscreen();                         // полный экран — только по нажатию пользователя
-      try { wkApply(a, await api('asg/start', { id: a.id })); } catch (err) { e.target.disabled = false; netError(err); return; }
+      const sid = student?.sid;
+      let state;
+      try { state = await api('asg/start', { id: a.id }); } catch (err) { e.target.disabled = false; netError(err); return; }
+      const current = asgOf(a.id);
+      if (student?.sid !== sid || !current || current.created !== a.created) return;
+      wkApply(current, state);
       closeForecast();
-      wkEnter(a);
+      wkEnter(current);
     });
   }
   function wkEnter(a) {
@@ -7738,7 +8040,7 @@
     save();
     renderSidebar();
     if (a.result || a.closed) { abandonCurrent(); cur = null; wkDoneScreen(); return; }
-    next();
+    next(true);
     wkWatch();
     wkPop('Ответ можно изменить один раз. Код из окна Python прикрепится, когда ты сдашь ответ.');
   }
@@ -7766,6 +8068,7 @@
   // Как в варианте: можно перейти к любому заданию и вернуться. Ушёл после неверной попытки — она сохраняется
   // (сервер помнит), вернёшься — исправишь ответ со второй попытки. Оценка — по первому итогу задания.
   const pkPending = new Set();
+  const workDraftKey = (a, id) => `work:${a.id}:${a.started || a.created}:${id}`;
   const pkScope = () => {
     if (ui.scope !== 'asg' || examShown || courseShown || !cur || (cur.why || {}).type !== 'asg') return null;
     const a = asgOf(ui.asg);
@@ -7775,27 +8078,28 @@
   function pkFirst(a) {
     const since = (a.created || 0) * 1000, first = new Map();
     const until = Math.min(a.closed || Infinity, a.due || Infinity) * 1000;
-    for (const e of P.log) if (e.t >= since && e.t <= until && !e.b && !e.x && !first.has(e.id)) first.set(e.id, e.s);
+    for (const e of P.log) if (e.assignment === a.id && e.t >= since && e.t <= until && !e.b && !e.x && !first.has(e.id)) first.set(e.id, e.s);
     const items = (a.score && a.score.items) || {};
     for (const k of Object.keys(items)) if (items[k] != null && !first.has(k)) first.set(k, items[k]);
     return first;
   }
-  function pkState(id, first) {
+  function pkState(id, first, work) {
+    const pending = pkPending.has(workDraftKey(work, id));
     const t = byId.get(id);
     const mark = sc => (sc >= 1 ? ['ok', '✓ верно'] : sc > 0 ? ['half', '½ со 2-й'] : ['bad', '✗ неверно']);
     if (t && t.parts) {
       const v = t.parts.map(p => first.get(p.id));
       if (v.every(x => x != null)) return mark(Math.min(...v));
-      if (v.some(x => x != null) || pkPending.has(id)) return ['pend', 'не до конца'];
+      if (v.some(x => x != null) || pending) return ['pend', 'не до конца'];
       return null;
     }
     if (first.has(id)) return mark(first.get(id));
-    return pkPending.has(id) ? ['pend', '1 попытка'] : null;
+    return pending ? ['pend', '1 попытка'] : null;
   }
   function pkNavHtml(a) {
     const first = pkFirst(a), now = cur ? cur.task.id : null;
     return `<nav class="ex-nav wk-nav pk-nav" id="pkNav" aria-label="Задания подборки">${a.tasks.map((id, i) => {
-      const t = byId.get(id), st = pkState(id, first);
+      const t = byId.get(id), st = pkState(id, first, a);
       const label = st ? st[1] : t ? '№' + numLabel(t.n) : '';
       return `<button type="button" class="ex-nav-btn${id === now ? ' on' : ''}${st ? ' ' + st[0] : ''}" data-pk-go="${esc(id)}"
         title="Задание ${i + 1}${t ? ` · №${numLabel(t.n)}` : ''}${st ? ' — ' + st[1] : ' — ещё не решено'}"><b>${i + 1}</b><small>${label}</small></button>`;
@@ -7811,8 +8115,8 @@
     const a = pkScope(), t = byId.get(id);
     if (!a || !t || (cur && cur.task.id === id)) return;
     // не «бросаем» задание: неверная попытка остаётся на сервере, вернёмся — продолжим с неё
-    if (cur && !cur.done && cur.attempt > 0) pkPending.add(cur.task.id);
-    if (cur && !cur.done && cur.group && cur.parts.some(x => x.final)) pkPending.add(cur.task.id);
+    if (cur && !cur.done && cur.attempt > 0) pkPending.add(cur.pyDraft);
+    if (cur && !cur.done && cur.group && cur.parts.some(x => x.final)) pkPending.add(cur.pyDraft);
     show({ task: t, why: { type: 'asg', a } });
   }
 
@@ -7981,6 +8285,9 @@
     if (!a) return;
     const left = asgLeft(a).length;
     if (!await wkAsk('Завершить самостоятельную?', left ? `Не сдано заданий: <b>${left}</b> — они засчитаются как неверные.` : 'Все ответы сданы — увидишь результат и оценку.', 'Завершить')) return;
+    const sid = student?.sid;
+    await pyFlushBeforeFinish(a.due ? a.due * 1000 : undefined);
+    if (student?.sid !== sid || wkLive()?.id !== a.id) return;
     try {
       const r = await api('asg/finish', { id: a.id });
       wkApply(a, r);
@@ -11471,7 +11778,10 @@
       paint.innerHTML = (language === 'cpp' ? highlightPlaygroundCpp(code.value) : highlightPy(code.value)) + '\n';
       syncEditorScroll(); updatePosition();
     }
-    function saveDraft() { writeJSON(draftKey(), { code: code.value, stdin: stdin.value }); }
+    function saveDraft(field, value) {
+      const key = draftKey();
+      writeJSON(key, {...readJSON(key), [field]: value});
+    }
     function setStatus(message, state = 'idle') {
       status.textContent = message;
       status.dataset.state = state;
@@ -11513,7 +11823,7 @@
     function openProgram(key) {
       if (key === language) return;
       editorViews.set(language, {start:code.selectionStart, end:code.selectionEnd, direction:code.selectionDirection, top:code.scrollTop, left:code.scrollLeft});
-      saveDraft(); stop(); language = key; writeJSON(owner + '.language', language); loadDraft();
+      stop(); language = key; writeJSON(owner + '.language', language); loadDraft();
     }
     function openSearchHit(item) {
       openProgram(item.dataset.pgHit);
@@ -11559,7 +11869,7 @@
       if (!code.value.trim()) { setStatus('Введите программу.'); code.focus(); return; }
       const ticket = ++generation, selected = file;
       const command = { type: 'run', code: code.value, stdin: stdin.value };
-      saveDraft(); output.textContent = ''; output.dataset.hint = ''; showPane('output'); controls(true);
+      output.textContent = ''; output.dataset.hint = ''; showPane('output'); controls(true);
       const name = playgroundLanguages[language].name;
       setStatus(language === 'cpp' ? 'Подготовка C++…' : 'Подготовка Python…', 'busy');
       deadline(150000, 'Среда не успела запуститься. Повторите запуск.');
@@ -11593,11 +11903,11 @@
         if (generation === ticket) stop(err.message || 'Не удалось запустить программу.');
       }
     }
-    code.addEventListener('input', () => { paintCode(); saveDraft(); showMatches(); });
+    code.addEventListener('input', () => { paintCode(); saveDraft('code', code.value); showMatches(); });
     code.addEventListener('scroll', syncEditorScroll);
     const onSelection = () => { if (document.activeElement === code) updatePosition(); };
     document.addEventListener('selectionchange', onSelection);
-    stdin.addEventListener('input', saveDraft);
+    stdin.addEventListener('input', () => saveDraft('stdin', stdin.value));
     query.addEventListener('input', () => { searchLimits.cpp = searchLimits.python = pageSize; showMatches(); });
     explorerButton.addEventListener('click', () => toggleSide('explorer'));
     searchButton.addEventListener('click', () => toggleSide('search'));

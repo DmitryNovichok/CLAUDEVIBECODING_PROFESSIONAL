@@ -184,7 +184,7 @@ class TeacherWorkHandlers:
         asg_tasks = None
         aid = svc.to_int(qs.get("asg"))
         if aid:
-            a = db.q("SELECT tasks FROM assignments WHERE id=? AND class_id=?", (aid, cid), one=True)
+            a = db.q("SELECT * FROM assignments WHERE id=? AND class_id=?", (aid, cid), one=True)
             if not a:
                 return self.err(404, "подборка не найдена")
             asg_tasks = json.loads(a["tasks"] or "[]")
@@ -194,8 +194,8 @@ class TeacherWorkHandlers:
             cond, args = f"student_id IN ({','.join('?' * len(ids))}) AND ts>=? AND ts<? AND exam IS NULL", (*ids, t0, t1)
             if asg_tasks is not None:
                 qm = ",".join("?" * len(asg_tasks)) or "NULL"
-                cond += f" AND (task_id IN ({qm}) OR grp IN ({qm}))"
-                args += (*asg_tasks, *asg_tasks)
+                cond += f" AND (assignment_id=? OR assignment_id IS NULL) AND ts>=? AND ts<=? AND (task_id IN ({qm}) OR grp IN ({qm}))"
+                args += (aid, a["created"] or 0, svc.asg_cutoff(a), *asg_tasks, *asg_tasks)
             for r in db.q(f"""SELECT student_id, COUNT(*) AS answers, COUNT(DISTINCT COALESCE(grp, task_id)) AS tasks,
                                      SUM(score = 1) AS ok1, SUM(score = 0.5) AS ok2, SUM(score = 0) AS bad,
                                      SUM(score = 0 AND gave_up = 1 AND revealed = 1) AS shown,
@@ -248,7 +248,7 @@ class TeacherWorkHandlers:
                 b["due"] = a["due"]                 # у кого-то продлён — показываем самый поздний срок
             b["students"] += 1
             b["tasks"] += len(real)
-            b["done"] += len(svc.assignment_done(db, a["student_id"], real, a["created"], svc.asg_cutoff(a))) >= len(real) > 0
+            b["done"] += len(svc.assignment_done(db, a["student_id"], real, a["created"], svc.asg_cutoff(a), a["id"])) >= len(real) > 0
         for a in db.q("SELECT * FROM assignments WHERE class_id=? AND student_id IS NULL ORDER BY created DESC", (cid,)):
             real = json.loads(a["tasks"] or "[]")
             if a["kind"] == "lab13":
@@ -256,7 +256,7 @@ class TeacherWorkHandlers:
                                  FROM students s LEFT JOIN asg_runs r ON r.student_id=s.id AND r.asg_id=?
                                  WHERE s.class_id=? AND COALESCE(s.is_teacher, 0)=0 ORDER BY s.name""", (a["id"], cid))]
             else:
-                prog = [{"id": m["id"], "name": m["name"], "done": len(svc.assignment_done(db, m["id"], real, a["created"], svc.asg_cutoff(a)))}
+                prog = [{"id": m["id"], "name": m["name"], "done": len(svc.assignment_done(db, m["id"], real, a["created"], svc.asg_cutoff(a), a["id"]))}
                         for m in members]
             out.append({"id": a["id"], "title": a["title"], "due": a["due"], "created": a["created"],
                         "strict": bool(a["strict"]), "kind": a["kind"] or "self", "closed": a["closed"], "grading": svc.asg_grading(a),
@@ -613,7 +613,7 @@ class TeacherWorkHandlers:
             cutoff = svc.asg_cutoff(a)
             for x in db.q(f"""SELECT student_id, COUNT(*) AS c FROM (
                     SELECT h.student_id, h.code, ROW_NUMBER() OVER (
-                        PARTITION BY h.student_id, h.task_id ORDER BY h.ts DESC, h.id DESC) AS latest
+                        PARTITION BY h.student_id, h.task_id ORDER BY (h.assignment_id IS NOT NULL) DESC, h.ts DESC, h.id DESC) AS latest
                     FROM solution_history h LEFT JOIN asg_runs r ON r.asg_id=? AND r.student_id=h.student_id
                     WHERE h.task_id IN ({','.join('?' * len(real))}) AND (h.assignment_id=? OR h.assignment_id IS NULL)
                       AND (NOT ? OR r.started IS NOT NULL)

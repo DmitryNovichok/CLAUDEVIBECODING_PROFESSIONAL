@@ -458,7 +458,7 @@
     ui.asg = a.id;
     save();
     renderSidebar();
-    if (!cur || cur.done || cur.task.id !== t.id || courseShown) show({ task: t, why: { type: 'asg', a } });
+    if (!cur || cur.done || cur.task.id !== t.id || cur.why.a?.id !== a.id || courseShown) show({ task: t, why: { type: 'asg', a } });
     navPush({ v: 'task', set: a.id, id: t.id });
   }
   window.addEventListener('popstate', e => {
@@ -482,6 +482,7 @@
       else if (st.v === 'tourpage') tourOpen();
       else if (st.v === 'exams') openExamsPage();
       else if (st.v === 'history') openHistory();
+      else if (st.v === 'past' && byId.has(partToGroup.get(st.id) || st.id)) openPast(st.id, false, st.set, st.at);
       else if (st.v === 'exam' && st.id) openExamReview(st.id);
       else if (st.v === 'lesson') openLesson(st.n);
       else if (st.v === 'pyc') openPyc();

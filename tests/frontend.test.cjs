@@ -433,18 +433,22 @@ test('two-heap lab uses total, changes one heap and keeps four command choices',
   assert.throws(() => c.labGamePositionMoves([1,0],133,4,2));
   assert.throws(() => c.labGamePositionMoves([1,2,3],133,4,2));
 });
-test('checking an active beginner task preserves code that has not been autosaved yet', () => {
+test('opening a reference solution selects its own draft and preserves the pupil program', () => {
   const source = fs.readFileSync('src/app/12b-pycourse.js','utf8');
-  const task = {id:'m01.example',practice:{stdin:'7\n',starter:'# start'}};
-  const editor={value:'print(14)',dispatchEvent(){}}, input={value:'custom input'};
-  const c=vm.createContext({pycTask:()=>task,pyOpen:()=>true,PY:{task:{id:'pyc:m01.example'}},
-    PYC_L:{n:0,l:1,level:{tasks:[task]}},pycPyTask:()=>({id:'pyc:m01.example'}),pycLabel:()=>'',
-    pySync(){},readCode:()=>null,$:id=>id==='#pyCode'?editor:input,Event:class{}});
-  c.appState = c;
-  vm.runInContext(source.slice(source.indexOf('  function pycOpenPy('),source.indexOf('  async function pycCheck(')),c);
+  const task = {id:'m01.example',submitted_code:'print(14)',practice:{stdin:'7\n',starter:'# start'}};
+  const appState = {};
+  const c = vm.createContext({appState, pycTask:()=>task, pyOpen:()=>true,
+    PYC_L:{n:0,l:1,level:{tasks:[task]}}, pycLabel:()=>'', pySync(){}});
+  vm.runInContext(source.slice(source.indexOf('  function pycPyTask('), source.indexOf('  async function pycCheck(')), c);
   c.pycOpenPy(task.id);
-  assert.equal(editor.value,'print(14)');assert.equal(input.value,'custom input');
-  c.pycOpenPy(task.id,'print(99)');assert.equal(editor.value,'print(99)');
+  assert.equal(appState.PYC_PY.starter, 'print(14)');
+  assert.equal(appState.PYC_PY.stdin, '7\n');
+  c.pycOpenPy(task.id, 'print(99)');
+  assert.equal(appState.PYC_PY.id, 'pyc-solution:m01.example');
+  assert.equal(appState.PYC_PY.starter, 'print(99)');
+  c.pycOpenPy(task.id);
+  assert.equal(appState.PYC_PY.id, 'pyc:m01.example');
+  assert.equal(appState.PYC_PY.starter, 'print(14)');
 });
 test('leaving a lesson lab detaches its draft; loading a protected lab keeps the return context', () => {
   const code=fs.readFileSync('src/app/12j-labs.js','utf8'); let callback, saved=0;
@@ -616,7 +620,7 @@ test('teacher profile keeps the latest student after reversed response order',as
 });
 function assignmentLoadContext() {
   const requests=[];
-  const c=vm.createContext({SERVER:true,student:{sid:1},ASG:[{id:'saved'}],ASG_IN_CLASS:true,ASG_ERROR:false,asgLoadVersion:0,
+  const c=vm.createContext({SERVER:true,student:{sid:1},ASG:[{id:'saved'}],ASG_IN_CLASS:true,ASG_ERROR:false,asgLoadVersion:0,pkPending:new Set(),backStack:[],
     api:()=>{const r=deferred();requests.push(r);return r.promise;},
     renderAsgCard:()=>{},renderAsgPage:()=>{},hubRefresh:()=>{},wkLive:()=>false,asgNotices:()=>{},noticesLoad:()=>{}});
   vm.runInContext(sourceBetween('src/app/12-sets.js','  function resetAssignments()', '  const fmtDay'),c);

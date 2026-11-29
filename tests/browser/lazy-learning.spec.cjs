@@ -57,3 +57,69 @@ test('real course and Python level retain slides, editor drafts and lab return c
   await page.locator('[data-pyc-py]').first().click();await expect(page.locator('#pyCode')).toHaveValue('print("draft stays in this pupil session")');
   expect(errors).toEqual([]);
 });
+
+test('an EGE example keeps the pupil’s code and input through laboratory edits and reload', async ({page, context}) => {
+  await seedBrowser(context, fixture);
+  const lesson = require('../../course/7.json');
+  const firstCode = lesson.slides.findIndex(s => s.t === 'code');
+  const openSlide = async () => {
+    await page.goto(fixture.origin);
+    await openLearningEntry(page, 'courses', 'course');
+    await page.locator('.crs-lesson[data-lesson="7"]').click();
+    await page.locator('[data-slide="' + firstCode + '"]').click();
+    await page.locator('[data-py-slide]').first().click();
+  };
+  await openSlide();
+  await expect(page.locator('#pyCode')).toHaveValue(lesson.slides[firstCode].code);
+  await page.locator('#pyCode').fill('print(input().upper())');
+  await page.locator('.py-stdin summary').click();
+  await page.locator('#pyIn').fill('ученик');
+  await page.locator('#pyClose').click();
+  await page.locator('[data-learning-slide]').first().click();
+  await expect(page.locator('#labCode')).toHaveValue('print(input().upper())');
+  await expect(page.locator('#labStdin')).toHaveValue('ученик');
+  await page.locator('#labCode').fill('print(input().lower())');
+  await page.locator('#labStdin').fill('УРОК');
+  await page.locator('[data-learning-return]').click();
+  await openSlide();
+  await expect(page.locator('#pyCode')).toHaveValue('print(input().lower())');
+  await expect(page.locator('#pyIn')).toHaveValue('УРОК');
+  await page.locator('#pyCode').fill('');
+  await openSlide();
+  await expect(page.locator('#pyCode')).toHaveValue('');
+});
+
+test('a submitted Python course program survives viewing the example and opening another device', async ({page, context, browser}) => {
+  await seedBrowser(context, fixture);
+  const second = await browser.newContext();
+  const taskId = 'm01.print_sum';
+  const program = 'a, b = 6, 4\nprint(a + b)';
+  const openTask = async (view) => {
+    await view.goto(fixture.origin);
+    await openLearningEntry(view, 'courses', 'python');
+    await view.locator('[data-pyc-lv="m01:0"]').first().click();
+    const task = view.locator('[data-pyc-task="' + taskId + '"]');
+    if (!await task.count()) await view.locator('[data-pyc-focus="' + taskId + '"]').click();
+    await task.locator('[data-pyc-py]').click();
+    return task;
+  };
+  try {
+    const task = await openTask(page);
+    await page.locator('#pyCode').fill(program);
+    await page.locator('#pycDockBack').click();
+    await task.locator('.pyc-ans').fill('10');
+    await task.locator('.pyc-form button').click();
+    await expect(task).toHaveClass(/\bok\b/);
+    await task.locator('.pyc-sol summary').click();
+    await task.locator('[data-pyc-sol]').click();
+    const example = require('../../pycourse/m01.json').levels[0].tasks.find(t => t.id === taskId).sol;
+    await expect(page.locator('#pyCode')).toHaveValue(example);
+    await page.locator('#pyClose').click();
+    await task.locator('[data-pyc-py]').click();
+    await expect(page.locator('#pyCode')).toHaveValue(program);
+    await seedBrowser(second, fixture);
+    const other = await second.newPage();
+    await openTask(other);
+    await expect(other.locator('#pyCode')).toHaveValue(program);
+  } finally { await second.close(); }
+});

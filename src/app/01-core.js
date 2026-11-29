@@ -156,8 +156,17 @@
     try { const k = '__egeT'; localStorage.setItem(k, '1'); localStorage.removeItem(k); return localStorage; }
     catch (e) { return null; }
   })();
-  const readJSON = key => { if (!storage) return null; try { return JSON.parse(storage.getItem(key)); } catch (e) { return null; } };
-  const writeJSON = (key, v) => { if (!storage) return; try { storage.setItem(key, JSON.stringify(v)); } catch (e) { /* переполнено */ } };
+  const jsonStore = key => key.startsWith('egeshka.code.') && isTemp() ? sessionStorage : storage;
+  function readJSON(key) {
+    try {
+      const store = jsonStore(key), raw = store?.getItem(key);
+      // Let a temporary session read an older draft without changing the permanent copy.
+      return JSON.parse(raw ?? (store !== storage ? storage?.getItem(key) : null) ?? null);
+    } catch (e) { return null; }
+  }
+  function writeJSON(key, value) {
+    try { jsonStore(key)?.setItem(key, JSON.stringify(value)); } catch (e) { /* нет места */ }
+  }
   // Вход ученика: в localStorage на 30 дней с последнего захода; «Чужой компьютер» — только до закрытия браузера
   const TEMP_KEY = 'egeTrainer.temp';
   const LOGIN_DAYS = 30;

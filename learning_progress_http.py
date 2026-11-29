@@ -329,10 +329,16 @@ class LearningProgressHTTPHandlers:
             if li >= svc.pyc_open_levels(mod, prog, free):
                 return self.err(403, "Уровень ещё закрыт: решите задачи предыдущего")
             lv = mod["levels"][li]
+            task_ids = tuple(t["id"] for t in lv["tasks"])
+            submitted = {r["task_id"]: r["code"] for r in db.q(
+                "SELECT task_id, COALESCE(latest_code, code) AS code FROM pyc_progress WHERE student_id=? "
+                f"AND task_id IN ({','.join('?' for _ in task_ids)})", (s["id"], *task_ids)) if r["code"] is not None}
             tasks = []
             for t in lv["tasks"]:
                 p = prog.get(t["id"]) or {}
                 x = {k: t[k] for k in ("id", "h", "cond", "stars", "hint", "note", "files", "regex", "worksheet") if k in t}
+                if t["id"] in submitted:
+                    x["submitted_code"] = submitted[t["id"]]
                 if "practice" in t:
                     x["practice"] = pycourse_grading.public_practice(t["practice"])
                 x.update(ok=bool(p.get("ok")), tries=p.get("tries", 0), hint_used=bool(p.get("hint_used")), solution_seen=bool(p.get("solution_seen")), independent=bool(p.get("independent")))
@@ -369,6 +375,11 @@ class LearningProgressHTTPHandlers:
             open_before = svc.pyc_open_levels(mod, prog, free)
             if li >= open_before:
                 return self.err(403, "Уровень ещё закрыт")
+            code = data.get("code")
+            if code is not None and not isinstance(code, str):
+                return self.err(400, "Код должен быть строкой")
+            if code is not None and len(code) > 50_000:
+                return self.err(413, "Код длиннее 50 000 символов. Сократите программу и отправьте её снова.")
             try:
                 ok, feedback = pycourse_grading.grade(t, data, svc.pyc_norm)
             except ValueError as error:
@@ -382,9 +393,12 @@ class LearningProgressHTTPHandlers:
                 svc.pyc_tries[s["id"]] = tries
             if "verified_rows" in feedback:
                 return self.send_json(feedback)
-            code = str(data.get("code") or "")[:20000] or None
             was = prog.get(tid) or {}
             if was.get("ok"):
+                if code is not None:
+                    # Keep the credited program for the teacher, even on a failed repeat.
+                    db.x("UPDATE pyc_progress SET latest_code=? WHERE student_id=? AND task_id=?",
+                         (code, s["id"], tid))
                 return self.send_json({"ok": ok, "already": True, "tries": was.get("tries", 0), "ans": t["ans"], "sol": t["sol"], **feedback})
             db.x("""INSERT INTO pyc_progress(student_id, task_id, ok, tries, first_ts, ok_ts, last_ts, code) VALUES(?,?,?,?,?,?,?,?)
                     ON CONFLICT(student_id, task_id) DO UPDATE SET ok=excluded.ok, tries=tries + 1, last_ts=excluded.last_ts,
@@ -415,8 +429,14 @@ class LearningProgressHTTPHandlers:
         def state(cid):
             return buglab_grading.state(mine.get(cid))
         if path == "/api/lab/bugs" and method == "GET":
-            return self.send_json({"levels": buglab.LEVELS, "kinds": buglab.KINDS,
-                                   "cases": [dict(buglab.public(c), my=state(c["id"])) for c in buglab.CASES]})
+            cases = []
+            for case in buglab.CASES:
+                item = dict(buglab.public(case), my=state(case["id"]))
+                row = mine.get(case["id"])
+                if row and row["code"] is not None:
+                    item["submitted_code"] = row["code"]
+                cases.append(item)
+            return self.send_json({"levels": buglab.LEVELS, "kinds": buglab.KINDS, "cases": cases})
         case = buglab.BY_ID.get(str(data.get("id") or ""))
         if not case:
             return self.err(404, "нет такой задачи")
