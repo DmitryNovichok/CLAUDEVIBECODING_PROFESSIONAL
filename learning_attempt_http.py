@@ -50,6 +50,7 @@ class LearningAttemptServices:
     game_summary: Callable
     live_teacher: Callable
     n_key: Callable
+    practice_navigation: Callable
     practice_score: Callable
     strict_locked: Callable
     to_float: Callable
@@ -96,6 +97,7 @@ class LearningAttemptHTTPHandlers:
                     else:
                         done = svc.assignment_done(db, s["id"], real, a["created"], svc.asg_cutoff(a), a["id"])
                         item["done"] = [svc.bank.pid(i) for i in real if i in done]
+                        item.update(svc.practice_navigation(db, a, s["id"], real))
                         item["score"] = svc.practice_score(db, a, s["id"], real)      # практическая и домашняя: оценка сама
                     out.append(item)
             return self.send_json({"assignments": out, "in_class": bool(s["class_id"])})

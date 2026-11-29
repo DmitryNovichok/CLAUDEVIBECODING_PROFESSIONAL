@@ -2098,6 +2098,7 @@ class DB(Transactional):
                     ("attempts", "rk", "TEXT"),            # ключ повторения, ради которого показано задание
                     ("attempts", "part", "REAL"),          # доля баллов с 1-й попытки (№26, 27: 0.5 — одна половина)
                     ("attempts", "assignment_id", "INTEGER"),  # NULL — историческая попытка без данных о работе
+                    ("attempts", "practice_assignment_id", "INTEGER"),  # тренировка после срока, без зачёта в работу
                     ("attempts", "grp", "TEXT"),           # задание 19–21, к которому относится вопрос
                     ("attempts", "revealed", "INTEGER DEFAULT 0"),
                     ("attempts", "exam", "TEXT"),
@@ -2264,6 +2265,8 @@ class DB(Transactional):
                     ("econ_hist", "s_med", "REAL")):
                 if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+            c.execute("""CREATE INDEX IF NOT EXISTS attempts_late_work ON attempts(student_id, practice_assignment_id, ts)
+                         WHERE practice_assignment_id IS NOT NULL""")
             c.execute("CREATE INDEX IF NOT EXISTS solution_history_work ON solution_history(assignment_id, task_id, student_id, ts)")
             # Snapshot old regex exercises before the expanded course accepts its first attempt.
             if c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('pyc_regex_ladder_v2','1')").rowcount:
@@ -3715,7 +3718,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
 
     # ---------- журнал и показ ответов
     def log_attempt(self, s, t, answers, score, *, gave_up=False, abandoned=False, reason="", rk=None,
-                    part=None, revealed=0, spent=None, exam=None, away=None, st=None, ai=False, assignment=0):
+                    part=None, revealed=0, spent=None, exam=None, away=None, st=None, ai=False, assignment=0, practice_assignment=None):
         away_sec, fl = None, []
         if st and st.get("hints"):
             fl.append("hint")
@@ -3729,12 +3732,12 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             fl.append("ai")
         flags = ",".join(fl) or None
         aid = APP.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,bank,answers,correct,score,gave_up,abandoned,
-                                               spent_ms,reason,rk,part,grp,revealed,exam,ip,away,away_sec,flags,bot_why,assignment_id)
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                               spent_ms,reason,rk,part,grp,revealed,exam,ip,away,away_sec,flags,bot_why,assignment_id,practice_assignment_id)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (s["id"], time.time(), t["id"], t.get("n"), t.get("bank"), json.dumps(answers, ensure_ascii=False),
                          t.get("ans", ""), score, int(gave_up), int(abandoned), spent, reason, rk, part,
                          t.get("group"), int(revealed), exam, self.client_ip(), away or None, away_sec, flags,
-                         None, assignment))
+                         None, assignment, practice_assignment))
         live_teacher(s)                          # учитель видит ответ в ленте сразу
         LIVE.send([s["id"]], "mine")             # другие вкладки и устройства ученика: опыт, уровень, плитки номеров
         if score > 0 and not s["is_teacher"]:
@@ -3883,6 +3886,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             live_teacher=live_teacher,
             n_key=n_key,
             practice_score=practice_score,
+            practice_navigation=practice_navigation,
             strict_locked=strict_locked,
             to_float=to_float,
             to_int=to_int,
@@ -11487,6 +11491,26 @@ def asg_code(db, a, sid, task, run=None, *, legacy=True):
                    AND (assignment_id=? OR (? AND assignment_id IS NULL))
                    ORDER BY (assignment_id IS NOT NULL) DESC, ts DESC, id DESC LIMIT 1""",
                 (sid, task, start or 0, asg_cutoff(a, run), a["id"], legacy), one=True)
+
+
+def practice_navigation(db, a, sid, real):
+    """Прогресс для номеров наверху домашней/практической, отдельно от выставленной оценки."""
+    items = asg_items(real)
+    current = set(items)
+    first = {}
+    for row in db.q("""SELECT task_id, score FROM attempts
+                       WHERE student_id=? AND practice_assignment_id=? AND ts>=?
+                       ORDER BY ts, id""", (sid, a["id"], a["created"])):
+        task = row["task_id"]
+        if task in current and task not in first:
+            first[task] = row["score"]
+    scope = (a["id"], a["created"])
+    pending = []
+    for task in items:
+        turn = OPENED.get(sid, task, create=False, scope=scope)
+        if turn and turn["tries"] and turn["final"] is None:
+            pending.append(APP.bank.pid(task))
+    return {"practice_items": {APP.bank.pid(k): v for k, v in first.items()}, "pending": pending}
 
 
 def practice_score(db, a, sid, real):

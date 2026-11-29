@@ -167,6 +167,7 @@
     bump(P.nums, t.n, score, CFG.alphaNum);
     const e = { id: t.id, n: t.n, s: score, t: now };
     e.assignment = o.silent ? o.assignment : (!o.exam && !o.tog && cur?.pyAssignment) || 0;
+    if (!o.silent && e.assignment) e.assignmentCreated = cur.assignmentGeneration;
     e.v = o.provenance || (o.tog ? 'together' : o.hinted ? 'hinted' : o.blank || o.gaveUp ? 'unanswered' : repeat ? 'repeat' : score === 0.5 ? 'retry' : SERVER ? 'independent' : 'self_check');
     if (o.part != null && o.part !== score) e.p = o.part;
     if (repeat) e.r = 1;
@@ -908,7 +909,11 @@
       if (cur !== c || !r) return;
       if (r.think_left != null) cur.thinkUntil = Date.now() + r.think_left * 1000;
       if (r.trap) { cur.trap = r.trap; guardDecorate($('#cond'), r.trap); }     // ловушка «+K» для нейросетей
-      if (!c.why.a?.strict) restoreTries(r.tries || {});
+      if (!c.why.a?.strict && !c.attempt && !c.done) {
+        const used = r.tries || {};
+        if (pkUpdatePending(c, t.parts ? t.parts.map(p => p.id) : [t.id], used)) pkBar();
+        restoreTries(used);
+      }
     }).catch(() => { /* проверка всё равно пройдёт: сервер начнёт отсчёт с первого ответа */ });
   }
   /** Вернулись к заданию после неверной попытки (ушли к другому заданию подборки): попытка не сгорела —
@@ -936,7 +941,6 @@
       setFeedback('retry', 'Осталась одна попытка',
         '<div class="fb-note">Первая попытка по этому заданию уже была — исправь ответ и проверь ещё раз.</div>');
     }
-    if (pkScope()) pkPending.add(cur.pyDraft);
     renderActions();
   }
   const thinkLeft = () => (cur && cur.thinkUntil ? Math.max(0, Math.ceil((cur.thinkUntil - Date.now()) / 1000)) : 0);
@@ -948,9 +952,15 @@
   }
   async function callCheck(obj, extra) {              // может выбросить ошибку сети
     if (!SERVER) return localCheck(obj, extra);
-    const sid = student?.sid;
+    const owner = cur, sid = student?.sid;
     const res = await api('check', payloadFor(obj, extra));
-    if (res && res.game && student?.sid === sid) onGame(res.game);
+    if (student?.sid === sid) {
+      if (res?.game) onGame(res.game);
+      if (owner.pyAssignment) {
+        pkUpdatePending(owner, [obj.id], { [obj.id]: !res.correct && !res.final });
+        if (cur !== owner) loadAssignments().catch(() => {});
+      }
+    }
     return res;
   }
   function netError(e) {
@@ -1228,6 +1238,8 @@
 
   function abandonCurrent(useBeacon) {
     if (!cur || cur.done || cur.attempt === 0) return;
+    // Work attempts are already saved by /check. Closing the page must keep the remaining try.
+    if (cur.pyAssignment && !cur.why.a.strict) return;
     cur.done = true;
     if (cur.group) {
       const now = Date.now();

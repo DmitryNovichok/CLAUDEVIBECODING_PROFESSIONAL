@@ -137,6 +137,8 @@ class TaskHTTPHandlers:
     def api_check(self, s, t, data, scope, credit_assignment):
         svc = self.task_http_services()
         st = svc.opened.get(s["id"], t["id"], scope=scope)
+        # Keep the practice context across devices even when the grade is frozen.
+        practice_assignment = scope[0] if scope and not credit_assignment else None
         if st["final"] is not None:          # повтор того же запроса (например, после обрыва связи)
             return self.send_json(st["final"])
         st["reason"] = str(data.get("reason") or "")[:20]
@@ -164,7 +166,8 @@ class TaskHTTPHandlers:
                 svc.opened.reset(s["id"], t["id"], scope=scope)
                 return self.send_json({"ok": True, "skipped": True})
             self.log_attempt(s, t, st["tries"], 0.0, abandoned=True, reason=st["reason"], rk=st["rk"],
-                             part=st.get("part"), spent=spent, away=st["away"], st=st, assignment=credit_assignment)
+                             part=st.get("part"), spent=spent, away=st["away"], st=st, assignment=credit_assignment,
+                             practice_assignment=practice_assignment)
             st["final"] = {"correct": False, "final": True, "score": 0.0}
             return self.send_json(st["final"])
 
@@ -188,7 +191,8 @@ class TaskHTTPHandlers:
                 score = 1.0 if len(st["tries"]) == 1 and not st.get("hints") else 0.5      # с подсказкой — как со 2-й
                 daily_fast = score == 1.0 and svc.is_daily_of(s["id"], t["id"]) and self.daily_result(s, t, st)
                 self.log_attempt(s, t, st["tries"], score, reason=st["reason"], rk=st["rk"], part=st["part"],
-                                 revealed=1, spent=spent, away=st["away"], st=st, assignment=credit_assignment)
+                                 revealed=1, spent=spent, away=st["away"], st=st, assignment=credit_assignment,
+                                 practice_assignment=practice_assignment)
                 st["final"] = self.with_answer_s(s, {"correct": True, "final": True, "score": score, "part": st["part"],
                                                      "fast": spent is not None and spent < svc.answer_min_ms(n, time.time()),
                                                      "fast_min": svc.answer_min_ms(n, time.time()) // 60000,
@@ -204,7 +208,8 @@ class TaskHTTPHandlers:
         block = self.reveal_block(s, t, st)
         part = st.get("part", 0.0) if st["tries"] else 0.0
         aid = self.log_attempt(s, t, st["tries"], 0.0, gave_up=gave_up, reason=st["reason"], rk=st["rk"],
-                               part=part, revealed=0 if block else 1, spent=spent, away=st["away"], st=st, assignment=credit_assignment)
+                               part=part, revealed=0 if block else 1, spent=spent, away=st["away"], st=st, assignment=credit_assignment,
+                               practice_assignment=practice_assignment)
         self.log_reveal(s, t, block)
         res = {"correct": False, "final": True, "score": 0.0, "part": part}
         if block:

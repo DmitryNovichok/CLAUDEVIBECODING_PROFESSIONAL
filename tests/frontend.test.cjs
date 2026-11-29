@@ -338,12 +338,27 @@ test('homework game progress requires all questions and ignores exam answers', (
   assert.equal(vm.runInContext('asgLeft(a).length',c),1);
 });
 
-test('practice answer markers keep the result at closing time', () => {
-  const c=vm.createContext({P:{log:[{id:'late',t:3000,s:1}]}});
+test('practice markers keep the official grade and show work-specific training after the deadline', () => {
+  const c=vm.createContext({P:{log:[
+    {id:'ordinary',t:3000,s:1,assignment:0}, {id:'other',t:3000,s:1,assignment:9},
+    {id:'reissued',t:3000,s:1,assignment:3,assignmentCreated:0.5},
+    {id:'clock',t:100,s:0.5,assignment:3,assignmentCreated:1}, {id:'late',t:3000,s:1,assignment:3}
+  ]}});
   vm.runInContext(sourceBetween('src/app/12-sets.js','  function pkFirst(a)', '  function pkState('),c);
-  c.a={created:1,closed:2,score:{items:{early:0.5,late:null}}};
-  assert.equal(vm.runInContext('pkFirst(a).has("late")',c),false);
-  assert.equal(vm.runInContext('pkFirst(a).get("early")',c),0.5);
+  c.a={id:3,created:1,closed:2,score:{items:{early:0,late:null}},practice_items:{early:1,saved:0.5}};
+  assert.deepEqual(Object.fromEntries(vm.runInContext('pkFirst(a)',c)), {early:0,saved:0.5,clock:0.5,late:1});
+});
+
+test('open can clear expired pending attempts and stale snapshots cannot undo a confirmed answer', () => {
+  const work={id:4,created:12,pending:['part1','part2']};
+  const c=vm.createContext({asgOf:()=>work,asgLoadVersion:5,owner:{pyAssignment:4,assignmentGeneration:12}});
+  vm.runInContext(sourceBetween('src/app/12-sets.js','  function pkUpdatePending','  /** Официальный первый итог'),c);
+  assert.equal(vm.runInContext('pkUpdatePending(owner, ["part1","part2","part3"], {part2:1,part3:1})',c),true);
+  assert.deepEqual([...work.pending],['part2','part3']);
+  assert.equal(c.asgLoadVersion,6);
+  c.owner.assignmentGeneration=10;
+  assert.equal(vm.runInContext('pkUpdatePending(owner, ["part2"], {})',c),false);
+  assert.deepEqual([...work.pending],['part2','part3']);
 });
 
 test('assignment due labels use calendar days and exact expiry', () => {
@@ -656,9 +671,9 @@ test('teacher profile keeps the latest student after reversed response order',as
 });
 function assignmentLoadContext() {
   const requests=[];
-  const c=vm.createContext({SERVER:true,student:{sid:1},ASG:[{id:'saved'}],ASG_IN_CLASS:true,ASG_ERROR:false,asgLoadVersion:0,pkPending:new Set(),backStack:[],
+  const c=vm.createContext({SERVER:true,student:{sid:1},ASG:[{id:'saved'}],ASG_IN_CLASS:true,ASG_ERROR:false,asgLoadVersion:0,backStack:[],
     api:()=>{const r=deferred();requests.push(r);return r.promise;},
-    renderAsgCard:()=>{},renderAsgPage:()=>{},hubRefresh:()=>{},wkLive:()=>false,asgNotices:()=>{},noticesLoad:()=>{}});
+    $:()=>null,renderAsgCard:()=>{},renderAsgPage:()=>{},hubRefresh:()=>{},wkLive:()=>false,asgNotices:()=>{},noticesLoad:()=>{}});
   vm.runInContext(sourceBetween('src/app/12-sets.js','  function resetAssignments()', '  const fmtDay'),c);
   vm.runInContext(sourceBetween('src/app/12-sets.js','  async function loadAssignments()', '  /** Напоминания'),c);
   return {c,requests};

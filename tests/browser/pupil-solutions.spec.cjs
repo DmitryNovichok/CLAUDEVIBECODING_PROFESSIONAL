@@ -211,3 +211,89 @@ test('an exam saves its own unfinished Python for each slot and resumes after re
     await expect(page.locator('#pyCode')).toHaveValue(source);
   } finally { await second.close(); }
 });
+
+test('practice navigation keeps first-try, second-try, pending and incorrect answers inside their own assignment', async ({page, context, browser}) => {
+  const pupil = await register(context, 'Ученик Проверки Номеров');
+  const teacher = await browser.newContext();
+  const second = await browser.newContext();
+  try {
+    await seedBrowser(teacher, fixture, 'teacher');
+    await seedBrowser(second, fixture, 'pupil', pupil);
+    const {id: classId} = await post(teacher, '/api/admin/class/save', {name:'Навигация по заданиям'});
+    await post(teacher, '/api/admin/class/members', {class_id:classId, students:[pupil.sid]});
+    const issue = (kind, title) => post(teacher, '/api/admin/assignment/save', {
+      class_id:classId, kind, title, tasks:['b:5', 'b:6', 'fip:02143E', 'b:g'],
+    });
+    const practice = await issue('practice', 'Практика с попытками');
+    const home = await issue('home', 'Новая домашняя с теми же задачами');
+    async function open(target, id, closed = false) {
+      await target.goto(fixture.origin);
+      await target.locator('[data-tile-key="asg"]').click();
+      if (closed) await target.locator('[data-asg-tab="done"]').click();
+      await target.locator('[data-assignment="' + id + '"] [data-asg]').click();
+      await expect(target.locator('#pkNav [data-pk-go]')).toHaveCount(4);
+    }
+    const buttons = target => target.locator('#pkNav [data-pk-go]');
+    async function submit(answer) {
+      await page.locator('#answerInputs input').fill(answer);
+      const checked = page.waitForResponse(r => new URL(r.url()).pathname === '/api/check' && r.request().method() === 'POST');
+      await page.locator('#checkBtn').click();
+      expect((await checked).status()).toBe(200);
+    }
+    async function states(target, expected) {
+      for (const [i, status] of expected.entries()) {
+        const chip = buttons(target).nth(i);
+        if (status) await expect(chip).toHaveClass(new RegExp('(?:^|\\s)' + status + '(?:\\s|$)'));
+        else await expect(chip).not.toHaveClass(/\b(ok|half|bad|pend)\b/);
+      }
+    }
+    await open(page, practice.id);
+    await expect(page.locator('#cond')).toContainText('Пять');
+    await submit('12');
+    await states(page, ['ok', null, null, null]);
+    await buttons(page).nth(1).click();
+    await submit('99');
+    await states(page, ['ok', 'pend', null, null]);
+    await buttons(page).nth(2).click();
+    await states(page, ['ok', 'pend', null, null]);
+    await buttons(page).nth(1).click();
+    await page.reload();  // Closing the page on a first miss must leave the second attempt available.
+    const other = await second.newPage();
+    await open(other, practice.id);
+    await states(other, ['ok', 'pend', null, null]);
+
+    await open(page, practice.id);
+    await buttons(page).nth(1).click();
+    await submit('7');
+    await states(page, ['ok', 'half', null, null]);
+    await buttons(page).nth(2).click();
+    await submit('98');
+    await submit('99');
+    await states(page, ['ok', 'half', 'bad', null]);
+    await open(other, practice.id);
+    await states(other, ['ok', 'half', 'bad', null]);
+    for (const [i, label] of ['с первой попытки', 'со второй попытки', 'неверно', 'ещё не решено'].entries()) {
+      await expect(buttons(other).nth(i)).toHaveAttribute('title', new RegExp(label));
+    }
+    const colours = await buttons(other).evaluateAll(chips =>
+      chips.slice(0, 3).map(el => getComputedStyle(el).backgroundColor));
+    expect(new Set(colours).size).toBe(3);
+    await open(page, home.id);
+    await states(page, [null, null, null, null]);
+
+    // A pupil can still train on a closed assignment. Its navigation shows
+    // the new practice, while the result used by the teacher stays frozen.
+    await post(teacher, '/api/admin/asg/close', {id:home.id});
+    await open(page, home.id, true);
+    await buttons(page).nth(0).click();
+    await submit('12');
+    await states(page, ['ok', null, null, null]);
+    await open(other, home.id, true);
+    await states(other, ['ok', null, null, null]);
+    const assignments = await (await context.request.get(fixture.origin + '/api/assignments')).json();
+    expect(assignments.assignments.find(a => a.id === home.id).score.tried).toBe(0);
+  } finally {
+    await teacher.close();
+    await second.close();
+  }
+});

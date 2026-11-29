@@ -1938,7 +1938,7 @@ button.pf-item:hover { border-color: var(--accent); }
 .wk-nav-tools { margin-left: auto; display: inline-flex; gap: 8px; }
 /* практическая и домашняя: итог по каждому заданию */
 .pk-nav .ex-nav-btn.ok { background: var(--good); border-color: var(--good); color: var(--on-good, #fff); }
-.pk-nav .ex-nav-btn.half { background: var(--mid); border-color: var(--mid); color: #fff; }
+.pk-nav .ex-nav-btn.half { background: var(--mid); border-color: var(--mid); color: #302500; }
 .pk-nav .ex-nav-btn.bad { background: var(--weak-soft); border-color: var(--weak); color: var(--weak); }
 .pk-nav .ex-nav-btn.pend { border-style: dashed; border-color: var(--mid); color: var(--text); }
 .pk-nav .ex-nav-btn.ok small, .pk-nav .ex-nav-btn.half small, .pk-nav .ex-nav-btn.bad small { opacity: 1; }
@@ -4235,6 +4235,11 @@ body.hubnav.hub-on #hubBack { display: none; }
   .hub-back { padding: 6px 10px 6px 6px; font-size: 13px; border-bottom-width: 2px; }
   .hub-nums { display: none; }                       /* на телефоне номера — в нижнем меню «Ещё» */
   body.hubnav:not(.hub-on) .mobile-brand { display: none; }
+  #forecastModal:has(.lb-wrap) .fm-close {
+    position: sticky; top: max(8px, env(safe-area-inset-top)); right: auto; z-index: 5;
+    display: block; width: 44px; height: 44px; margin: -8px 0 6px auto;
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+  }
 }
 
 /* рядом с логотипом на главной: «by Malevin», техподдержка и номера — в одну линию, с ровными промежутками */
@@ -4718,11 +4723,11 @@ body.mkx-open { overflow: hidden; }
 .pad-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 10px 24px 14px; border-top: 1px solid var(--border); }
 .pad-cd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; margin-left: 6px; border-radius: 50%; background: rgba(255, 255, 255, .3); font-size: 12px; }
 @media (max-width: 760px), (max-height: 520px) {
-  .pad-ov { padding: 0; }
+  .pad-ov { padding: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); max-height: 100dvh; }
   .pad { width: 100%; height: 100%; aspect-ratio: auto; padding: 0; border-radius: 0; box-shadow: none; }
   .pad-screen { border-radius: 0; } .pad-status, .pad-cam { display: none; }
-  .pad-body { padding: 14px 16px; } .pad-grid { grid-template-columns: 1fr; } .pad-head h2 { font-size: 22px; }
-  .pad-foot { flex-direction: column-reverse; padding: 10px 16px 14px; } .pad-foot .btn { width: 100%; }
+  .pad-body { min-height: 0; padding: 14px 16px; overscroll-behavior: contain; } .pad-grid { grid-template-columns: 1fr; } .pad-head h2 { font-size: 22px; }
+  .pad-foot { flex: none; flex-direction: column-reverse; padding: 10px 16px max(14px, env(safe-area-inset-bottom)); } .pad-foot .btn { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .pad-ov, .pad, .pad-rw { animation: none; } }
 .sp-reward { padding: 8px 12px; border-radius: 12px; background: color-mix(in srgb, #f7931a 10%, var(--card)); }

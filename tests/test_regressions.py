@@ -107,6 +107,58 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertEqual(after['done'], before['done'])
         self.assertIn('Результат: 1 / 2 баллов', self.archive(aid))
 
+    def test_late_work_navigation_is_scoped_and_never_grades_reopened_work(self):
+        cid, aid = self.work(kind='home', tasks=['b:g', 'b:5', 'b:6'])
+        other = self.c.admin('POST', '/api/admin/assignment/save',
+                             {'class_id': cid, 'title': 'Ещё одна', 'kind': 'practice', 'tasks': ['b:g', 'b:5']})[1]['id']
+        group, p19, p20, t5, t6 = map(server.APP.bank.pid, ('b:g', 'b:g19', 'b:g20', 'b:5', 'b:6'))
+        self.db.x('UPDATE assignments SET due=? WHERE id=?', (time.time() - 1, aid))
+        before = self.score(aid)
+        def check(task, answer, work=aid):
+            return self.post('/api/check', {'task': task, 'answer': answer, 'assignment': work})
+        self.post('/api/open', {'task': group, 'assignment': aid})
+        self.assertFalse(check(p19, '0')['final'])
+        self.assertEqual(self.score(aid)['pending'], [p19])
+        self.assertEqual(self.score(other)['pending'], [])
+        self.assertEqual(self.post('/api/open', {'task': group, 'assignment': aid})['tries'], {p19: 1})
+        self.assertEqual(check(p19, '3')['score'], .5)
+        self.assertEqual(check(p20, '4')['score'], 1)
+        self.assertFalse(check(t5, '0')['final'])
+        self.assertEqual(check(t5, '0')['score'], 0)
+        self.post('/api/open', {'task': t5, 'assignment': aid})
+        self.assertEqual(check(t5, '12')['score'], 1)  # второй проход не стирает первый итог
+        self.assertEqual(check(t6, '7', 0)['score'], 1)  # обычная тренировка с тем же заданием
+        self.assertEqual(check(t5, '12', other)['score'], 1)
+        late = {p19: .5, p20: 1, t5: 0}
+        self.assertEqual(self.score(aid)['practice_items'], late)
+        self.assertEqual(self.score(other)['practice_items'], {})
+        self.assertEqual(self.score(aid)['pending'], [])
+        self.assertEqual(self.score(aid)['score'], before['score'])
+        self.db.x('UPDATE assignments SET due=NULL, closed=NULL WHERE id=?', (aid,))
+        reopened = self.score(aid)
+        self.assertFalse(reopened['score']['final'])
+        self.assertEqual(reopened['score']['tried'], 0)
+        self.assertEqual(reopened['done'], [])
+        self.assertEqual(reopened['practice_items'], late)
+
+    def test_navigation_excludes_expired_turn_and_reused_assignment_id(self):
+        _, aid = self.work(kind='practice')
+        self.c.admin('POST', '/api/admin/asg/close', {'id': aid})
+        t5, t6 = map(server.APP.bank.pid, ('b:5', 'b:6'))
+        for task, answer in ((t5, '12'), (t6, '0')):
+            self.post('/api/check', {'assignment': aid, 'task': task, 'answer': answer})
+        old = self.score(aid)
+        self.assertEqual((old['pending'], old['practice_items']), ([t6], {t5: 1}))
+        state = server.OPENED.get(self.sid, 'b:6', create=False, scope=(aid, old['created']))
+        state['ts'] -= server.OPEN_TTL + 1
+        self.assertEqual(self.score(aid)['pending'], [])
+        self.assertFalse(self.post('/api/open', {'assignment': aid, 'task': t6})['tries'])
+        self.c.admin('POST', '/api/admin/assignment/delete', {'id': aid})
+        _, new_id = self.work(kind='practice')
+        self.assertEqual(new_id, aid)
+        new = self.score(new_id)
+        self.assertEqual((new['practice_items'], new['pending']), ({}, []))
+
     def test_past_due_practice_ignores_later_attempts(self):
         _, aid = self.work(kind='practice')
         now = time.time()

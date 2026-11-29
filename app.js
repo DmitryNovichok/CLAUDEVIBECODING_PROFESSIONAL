@@ -944,6 +944,7 @@
     bump(P.nums, t.n, score, CFG.alphaNum);
     const e = { id: t.id, n: t.n, s: score, t: now };
     e.assignment = o.silent ? o.assignment : (!o.exam && !o.tog && cur?.pyAssignment) || 0;
+    if (!o.silent && e.assignment) e.assignmentCreated = cur.assignmentGeneration;
     e.v = o.provenance || (o.tog ? 'together' : o.hinted ? 'hinted' : o.blank || o.gaveUp ? 'unanswered' : repeat ? 'repeat' : score === 0.5 ? 'retry' : SERVER ? 'independent' : 'self_check');
     if (o.part != null && o.part !== score) e.p = o.part;
     if (repeat) e.r = 1;
@@ -1685,7 +1686,11 @@
       if (cur !== c || !r) return;
       if (r.think_left != null) cur.thinkUntil = Date.now() + r.think_left * 1000;
       if (r.trap) { cur.trap = r.trap; guardDecorate($('#cond'), r.trap); }     // ловушка «+K» для нейросетей
-      if (!c.why.a?.strict) restoreTries(r.tries || {});
+      if (!c.why.a?.strict && !c.attempt && !c.done) {
+        const used = r.tries || {};
+        if (pkUpdatePending(c, t.parts ? t.parts.map(p => p.id) : [t.id], used)) pkBar();
+        restoreTries(used);
+      }
     }).catch(() => { /* проверка всё равно пройдёт: сервер начнёт отсчёт с первого ответа */ });
   }
   /** Вернулись к заданию после неверной попытки (ушли к другому заданию подборки): попытка не сгорела —
@@ -1713,7 +1718,6 @@
       setFeedback('retry', 'Осталась одна попытка',
         '<div class="fb-note">Первая попытка по этому заданию уже была — исправь ответ и проверь ещё раз.</div>');
     }
-    if (pkScope()) pkPending.add(cur.pyDraft);
     renderActions();
   }
   const thinkLeft = () => (cur && cur.thinkUntil ? Math.max(0, Math.ceil((cur.thinkUntil - Date.now()) / 1000)) : 0);
@@ -1725,9 +1729,15 @@
   }
   async function callCheck(obj, extra) {              // может выбросить ошибку сети
     if (!SERVER) return localCheck(obj, extra);
-    const sid = student?.sid;
+    const owner = cur, sid = student?.sid;
     const res = await api('check', payloadFor(obj, extra));
-    if (res && res.game && student?.sid === sid) onGame(res.game);
+    if (student?.sid === sid) {
+      if (res?.game) onGame(res.game);
+      if (owner.pyAssignment) {
+        pkUpdatePending(owner, [obj.id], { [obj.id]: !res.correct && !res.final });
+        if (cur !== owner) loadAssignments().catch(() => {});
+      }
+    }
     return res;
   }
   function netError(e) {
@@ -2005,6 +2015,8 @@
 
   function abandonCurrent(useBeacon) {
     if (!cur || cur.done || cur.attempt === 0) return;
+    // Work attempts are already saved by /check. Closing the page must keep the remaining try.
+    if (cur.pyAssignment && !cur.why.a.strict) return;
     cur.done = true;
     if (cur.group) {
       const now = Date.now();
@@ -7594,7 +7606,7 @@
   // ------------------------------------------------------------ задания от учителя
   let ASG = [], ASG_IN_CLASS = false;
   let ASG_ERROR = false, asgLoadVersion = 0;
-  function resetAssignments() { pkPending.clear(); backStack.length = 0; ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false; ++asgLoadVersion; }
+  function resetAssignments() { backStack.length = 0; ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false; ++asgLoadVersion; }
   const fmtDay = ms => { const d = new Date(ms); return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`; };
   function asgOf(id) { return ASG.find(a => a.id === id) || (COURSE_OK && courseSet(id)) || null; }
   /** Нерешённые задания подборки: по данным сервера и по ответам, данным уже на этой странице. */
@@ -7652,6 +7664,7 @@
     }
     renderAsgCard();
     renderAsgPage();                      // открыта страница подборок — новая подборка появится на ней сразу
+    if ($('#pkNav')) pkBar();
     if (wkLive()) wkWatch();
     asgNotices();
     hubRefresh();
@@ -8067,56 +8080,80 @@
   // ------------------------------------------------------------ практическая и домашняя: номера заданий сверху
   // Как в варианте: можно перейти к любому заданию и вернуться. Ушёл после неверной попытки — она сохраняется
   // (сервер помнит), вернёшься — исправишь ответ со второй попытки. Оценка — по первому итогу задания.
-  const pkPending = new Set();
   const workDraftKey = (a, id) => `work:${a.id}:${a.started || a.created}:${id}`;
   const pkScope = () => {
     if (ui.scope !== 'asg' || examShown || courseShown || !cur || (cur.why || {}).type !== 'asg') return null;
     const a = asgOf(ui.asg);
     return a && !a.strict && !a.duel && !a.course ? a : null;
   };
-  /** Первый итог по каждому заданию (и по частям 19–21) после выдачи подборки — как считает оценку сервер. */
+  // Keep the server snapshot current until the next /assignments refresh, including an
+  // explicit zero from /open after a pending attempt expires. Ignore replies for reissued work.
+  function pkUpdatePending(c, ids, used) {
+    const a = c.pyAssignment && asgOf(c.pyAssignment);
+    if (!a || a.strict || a.created !== c.assignmentGeneration) return false;
+    const pending = new Set(a.pending || []);
+    let changed = false;
+    for (const id of ids) {
+      if (pending.has(id) === !!used[id]) continue;
+      if (used[id]) pending.add(id); else pending.delete(id);
+      changed = true;
+    }
+    if (changed) {
+      a.pending = [...pending];
+      ++asgLoadVersion; // An earlier /assignments request can still carry the previous list.
+    }
+    return changed;
+  }
+  /** Официальный первый итог имеет приоритет. Для остальных задач показываем прогресс тренировки в этой выдаче. */
   function pkFirst(a) {
-    const since = (a.created || 0) * 1000, first = new Map();
-    const until = Math.min(a.closed || Infinity, a.due || Infinity) * 1000;
-    for (const e of P.log) if (e.assignment === a.id && e.t >= since && e.t <= until && !e.b && !e.x && !first.has(e.id)) first.set(e.id, e.s);
-    const items = (a.score && a.score.items) || {};
-    for (const k of Object.keys(items)) if (items[k] != null && !first.has(k)) first.set(k, items[k]);
+    const first = new Map();
+    for (const items of [a.score?.items, a.practice_items]) {
+      for (const [id, score] of Object.entries(items || {})) if (score != null && !first.has(id)) first.set(id, score);
+    }
+    for (const e of P.log) {
+      if (!a.id || e.assignment !== a.id || e.b || e.x || first.has(e.id)) continue;
+      // Живой ответ подтверждён сервером для конкретной выдачи, даже если часы устройства отстают.
+      const sameWork = e.assignmentCreated != null ? e.assignmentCreated === a.created : e.t >= (a.created || 0) * 1000;
+      if (sameWork) first.set(e.id, e.s);
+    }
     return first;
   }
-  function pkState(id, first, work) {
-    const pending = pkPending.has(workDraftKey(work, id));
+  function pkState(id, first, pending) {
     const t = byId.get(id);
-    const mark = sc => (sc >= 1 ? ['ok', '✓ верно'] : sc > 0 ? ['half', '½ со 2-й'] : ['bad', '✗ неверно']);
-    if (t && t.parts) {
-      const v = t.parts.map(p => first.get(p.id));
-      if (v.every(x => x != null)) return mark(Math.min(...v));
-      if (v.some(x => x != null) || pending) return ['pend', 'не до конца'];
+    const mark = sc => (sc >= 1 ? ['ok', '✓ с 1-й', 'верно с первой попытки'] : sc > 0 ? ['half', '½ со 2-й', 'верно со второй попытки'] : ['bad', '✗ неверно', 'неверно']);
+    if (t?.parts?.length) {
+      const scores = t.parts.map(p => first.get(p.id));
+      if (scores.every(x => x != null)) return mark(Math.min(...scores));
+      if (scores.some(x => x != null) || t.parts.some(p => pending.has(p.id))) return ['pend', 'частично', 'решены не все части'];
       return null;
     }
     if (first.has(id)) return mark(first.get(id));
-    return pending ? ['pend', '1 попытка'] : null;
+    return pending.has(id) ? ['pend', '1 попытка', 'первая попытка неверна, осталась одна попытка'] : null;
   }
   function pkNavHtml(a) {
-    const first = pkFirst(a), now = cur ? cur.task.id : null;
+    const first = pkFirst(a), pending = new Set(a.pending || []), now = cur ? cur.task.id : null;
+    const closed = a.closed || (a.due && a.due * 1000 <= Date.now());
+    const hint = closed ? 'Работа закрыта. Результаты тренировки видны здесь. Они не меняют оценку.'
+      : 'Можно перейти к любому заданию и вернуться. В оценку идёт первый результат до закрытия работы.';
     return `<nav class="ex-nav wk-nav pk-nav" id="pkNav" aria-label="Задания подборки">${a.tasks.map((id, i) => {
-      const t = byId.get(id), st = pkState(id, first, a);
+      const t = byId.get(id), st = pkState(id, first, pending);
       const label = st ? st[1] : t ? '№' + numLabel(t.n) : '';
-      return `<button type="button" class="ex-nav-btn${id === now ? ' on' : ''}${st ? ' ' + st[0] : ''}" data-pk-go="${esc(id)}"
-        title="Задание ${i + 1}${t ? ` · №${numLabel(t.n)}` : ''}${st ? ' — ' + st[1] : ' — ещё не решено'}"><b>${i + 1}</b><small>${label}</small></button>`;
-    }).join('')}<span class="pk-hint">Можно перейти к любому заданию и вернуться. Оценка — по первому результату задания.</span></nav>`;
+      return `<button type="button" class="ex-nav-btn${id === now ? ' on' : ''}${st ? ' ' + st[0] : ''}" data-pk-go="${esc(id)}"${id === now ? ' aria-current="step"' : ''}
+        title="Задание ${i + 1}${t ? ` · №${numLabel(t.n)}` : ''}${st ? ' — ' + st[2] : ' — ещё не решено'}"><b>${i + 1}</b><small>${label}</small></button>`;
+    }).join('')}<span class="pk-hint">${hint}</span></nav>`;
   }
   function pkBar() {
     const a = pkScope(), nav = $('#pkNav');
     if (!a) { if (nav) nav.remove(); return; }
-    if (nav) nav.outerHTML = pkNavHtml(a);
-    else if (trainerEl) trainerEl.insertAdjacentHTML('afterbegin', pkNavHtml(a));
+    if (nav) {
+      const focused = nav.contains(document.activeElement) && document.activeElement.dataset.pkGo;
+      nav.outerHTML = pkNavHtml(a);
+      if (focused) $('#pkNav [data-pk-go="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+    } else if (trainerEl) trainerEl.insertAdjacentHTML('afterbegin', pkNavHtml(a));
   }
   function pkGo(id) {
     const a = pkScope(), t = byId.get(id);
     if (!a || !t || (cur && cur.task.id === id)) return;
-    // не «бросаем» задание: неверная попытка остаётся на сервере, вернёмся — продолжим с неё
-    if (cur && !cur.done && cur.attempt > 0) pkPending.add(cur.pyDraft);
-    if (cur && !cur.done && cur.group && cur.parts.some(x => x.final)) pkPending.add(cur.pyDraft);
     show({ task: t, why: { type: 'asg', a } });
   }
 
