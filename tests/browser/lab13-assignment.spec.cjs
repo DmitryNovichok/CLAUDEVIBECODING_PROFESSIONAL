@@ -81,9 +81,10 @@ test('assigned network laboratory keeps each first prediction and its model resu
 
     await test.step('Mobile pupil opens the plan, predicts before seeing the model, then experiments', async () => {
       await firstPupil.goto(fixture.origin + '/');
-      const step = firstPupil.locator(`[data-step-key="asg:${assignmentId}"]`);
-      await expect(step).toContainText('13');
+      const step = firstPupil.locator('[data-step-key="asg"]');
+      await expect(step).toContainText('Задания от учителя');
       await step.locator('[data-step-go]').click();
+      await firstPupil.locator(`[data-asg="${assignmentId}"]`).click();
       firstExpected = await countForAssignedSubnet(firstPupil);
       await expect(firstPupil.locator('#labAsgModel')).toBeHidden();
       await expect(firstPupil.locator('#labAsgFeedback')).toBeHidden();
@@ -112,7 +113,7 @@ test('assigned network laboratory keeps each first prediction and its model resu
 
     await test.step('A second pupil opens the assignment list and submits a correct first prediction', async () => {
       await secondPupil.goto(fixture.origin + '/');
-      await secondPupil.locator('[data-tile-key="asg"]').click();
+      await secondPupil.locator('[data-step-key="asg"] button').click();
       await secondPupil.locator(`[data-asg="${assignmentId}"]`).click();
       secondExpected = await countForAssignedSubnet(secondPupil);
       await secondPupil.locator('#labAsgPrediction').fill(String(secondExpected));
@@ -123,7 +124,7 @@ test('assigned network laboratory keeps each first prediction and its model resu
 
     await test.step('Result survives reopening and leaves the full lab password gate in place', async () => {
       await firstPupil.goto(fixture.origin + '/');
-      await firstPupil.locator('[data-tile-key="asg"]').click();
+      await firstPupil.locator('[data-step-key="asg"] button').click();
       await firstPupil.locator('[data-asg-tab="done"]').click();
       await firstPupil.locator(`[data-asg="${assignmentId}"]`).click();
       await expect(firstPupil.locator('#labAsgFeedback')).toContainText('В прогнозе ошибка');

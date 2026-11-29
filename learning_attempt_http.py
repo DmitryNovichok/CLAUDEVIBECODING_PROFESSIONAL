@@ -94,6 +94,7 @@ class LearningAttemptHTTPHandlers:
                         real = svc.asg_order(real, a["id"], s["id"])      # у каждого ученика свой порядок заданий
                         item["tasks"] = [svc.bank.pid(i) for i in real]
                         item.update(svc.asg_run_public(db, a, s["id"], real))
+                        item["closed_at"] = a["closed"]
                     else:
                         done = svc.assignment_done(db, s["id"], real, a["created"], svc.asg_cutoff(a), a["id"])
                         item["done"] = [svc.bank.pid(i) for i in real if i in done]

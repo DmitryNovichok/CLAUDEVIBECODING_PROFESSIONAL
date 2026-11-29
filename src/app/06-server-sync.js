@@ -77,6 +77,7 @@
     EMAIL_NEED = me.email_need ? me.email : '';     // почта указана, но не подтверждена — напоминание на главной
     if (me.game) GAME = me.game;
     if (GAME && GAME.froze) setTimeout(() => toast(`❄️ Ты пропустил ${GAME.froze === 1 ? 'день' : `${GAME.froze} ${plural(GAME.froze, 'день', 'дня', 'дней')}`} — заморозка спасла огонёк`, 6000), 1500);
+    ASG_IN_CLASS = !!me.class_id;
     applyLearningAccess(me);
     TEACHER = !!me.teacher;                  // учитель решает как ученик: рейтинг видит, но сам в нём не участвует
     document.body.classList.toggle('teacher-mode', TEACHER);
@@ -133,7 +134,7 @@
     const r = await loginDialog();
     applyMe(r);
     await askConsent();
-    await Promise.all([loadHistory(), loadCourseSets()]);
+    await Promise.all([loadHistory(), loadAssignments(), loadCourseSets()]);
   }
   // ---- согласие на обработку персональных данных: уже зарегистрированные подтверждают при входе
   let CONSENT_NEEDED = false;

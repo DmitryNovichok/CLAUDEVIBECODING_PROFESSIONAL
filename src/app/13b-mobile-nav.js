@@ -22,7 +22,9 @@
       b.classList.toggle('on', active);
       if (active) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    $('[data-mobile="teacher"]', nav).classList.toggle('has-work', ASG.some(a => !a.duel && !a.course && asgPending(a)));
+    const teacherButton = $('[data-mobile="teacher"]', nav);
+    teacherButton.hidden = !isClassPupil();
+    teacherButton.classList.toggle('has-work', ASG.some(a => !a.duel && !a.course && asgPending(a)));
   }
   function openMobileMore() {
     for (const button of $$('#mobileMore [data-mobile-target]')) {
@@ -41,7 +43,7 @@
       if (courseShown && !examShown) { leaveCourse(); next(); renderSidebar(); }
       else setSideOpen(!numbersOpen);
     }
-    if (b.dataset.mobile === 'teacher') { asgTab = 'active'; openAsgPage(); }
+    if (b.dataset.mobile === 'teacher') openAsgPage();
     if (b.dataset.mobile === 'progress') $('#forecastBtn').click();
     if (b.dataset.mobile === 'more') openMobileMore();
     renderMobileNav();

@@ -63,16 +63,21 @@
   /** План на сегодня: до 4 дел по порядку важности. Первое несделанное — «сейчас» (зелёная кнопка). */
   function hubPlan() {
     const items = [];
-    // 1. Задание от учителя с ближайшим сроком; нет его — тренировка слабых номеров
-    const own = ASG.filter(a => !a.duel && !a.course && asgPending(a)).sort(asgOrder)[0];
-    if (own) {
-      const lab = own.kind === 'lab13', left = asgRemaining(own), total = lab ? 1 : own.tasks.length;
-      const late = own.due && own.due * 1000 < Date.now();
-      items.push({ key: 'asg:' + own.id, ic: 'asg', title: `Задание от учителя: «${own.title}»`,
-        meta: [own.due ? `<span class="${late ? 'hub-late' : 'hub-due'}">${late ? 'срок прошёл' : 'до ' + fmtDay(own.due * 1000)}</span>` : '',
-          lab ? 'Лаборатория №13 · прогноз для подсети' : left ? `осталось ${left} из ${total}` : 'все ответы внесены — заверши работу', left ? hubMins(left * 3) : ''],
-        btn: !left && own.strict ? 'Завершить' : own.started || left < total ? 'Продолжить' : 'Начать', go: () => (own.strict ? openAsgPage() : setScope('asg', own.id)) });
-    } else {
+    const inClass = isClassPupil();
+    const assigned = inClass ? ASG.filter(a => !a.duel && !a.course) : [];
+    const current = assigned.filter(a => !asgFinished(a));
+    if (inClass) {
+      const left = current.reduce((total, a) => total + asgRemaining(a), 0);
+      const meta = [];
+      if (current.some(asgIsNew)) meta.push('<strong class="hub-due">Новое</strong>');
+      if (current.length) {
+        meta.push(`${current.length} ${plural(current.length, 'работа', 'работы', 'работ')}`, left ? `осталось ${left} ${plural(left, 'задание', 'задания', 'заданий')}` : 'осталось сдать работу');
+      } else if (!ASG_ERROR) meta.push(assigned.length ? 'Все работы завершены' : 'Пока нет работ');
+      if (ASG_ERROR) meta.push('Не удалось обновить задания');
+      items.push({ key: 'asg', ic: 'asg', title: 'Задания от учителя', meta, pending: !current.length,
+        btn: 'Открыть', go: () => openAsgPage() });
+    }
+    if (!current.length) {
       const weak = hubWeakNums(2), need = 5, count = hubTodayCount(), done = count >= need;
       items.push({ key: 'training', ic: 'trainer', title: `Тренировка: ${need} заданий за день`, done,
         meta: [`выполнено ${Math.min(count, need)} из ${need}`, weak.length ? `рекомендуем №${weak.map(numLabel).join(', ')}` : 'задания подбираются под тебя', done ? 'на сегодня выполнено' : hubMins((need - count) * 3)],
@@ -253,12 +258,8 @@
     const vis = id => { const el = $('#' + id); return !!el && !el.hidden; };
     const allDone = [...P.log].filter(e => !e.b).length;
     const bad = P.log.filter(e => e.s < 1 && !e.b && !e.k).length;
-    const own = ASG.filter(a => !a.duel && !a.course), ownOpen = own.filter(asgPending);
-    const ownLeft = ownOpen.reduce((s, a) => s + asgRemaining(a), 0);
     const T = [];
     T.push({ k: 'exam', name: 'Вариант ЕГЭ', sub: EX ? 'вариант идёт — время не ждёт' : '27 заданий · 3 ч 55 мин', btn: EX ? 'Продолжить вариант' : 'Начать', hot: !!EX, go: () => $('#examCard').click() });
-    if (vis('asgCard')) T.push({ k: 'asg', name: 'Задания от учителя', sub: ASG_ERROR ? 'не удалось обновить список' : ownOpen.length ? (ownLeft ? `${ownOpen.length} ${plural(ownOpen.length, 'работа', 'работы', 'работ')} · осталось ${ownLeft}` : 'нужно завершить работу') : 'всё решено',
-      badge: ownOpen.length ? String(ownOpen.length) : '', btn: 'Открыть', go: () => openAsgPage() });
     if (SERVER && student && !TEACHER) T.push({ k: 'mcko', name: 'МЦКО', sub: 'тренировочные работы от учителя', btn: 'Открыть', go: () => openMcko() });
     if (SERVER && student && (IM_OK || IM_PW)) T.push({ k: 'im', name: 'Интеллектуальный мегаполис', sub: 'ИТ-класс · теория: 10 заданий, 120 минут, 60 баллов',
       btn: IM_OK ? 'Готовиться' : 'Открыть по паролю', go: () => openIm() });

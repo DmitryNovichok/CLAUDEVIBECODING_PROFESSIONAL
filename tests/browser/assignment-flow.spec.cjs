@@ -157,7 +157,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       await pupil.evaluate(({sid, task}) => localStorage.setItem('egeshka.code.' + sid + '.' + task, 'print("old draft")'),
         {sid: pupilId, task: fixture.task});
       await pupil.reload();
-      await pupil.locator('[data-tile-key="asg"]').click();
+      await pupil.locator('[data-step-key="asg"] button').click();
       const card = pupil.locator(`[data-assignment="${assignmentId}"]`);
       await expect(card).toContainText(title);
       await card.locator('[data-asg]').click();
@@ -172,7 +172,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       await expect(pupil.locator('#pyCode')).toHaveValue('');
       await pupil.locator('#pyCode').fill('print("current work")');
       await pupil.reload();
-      await pupil.locator('[data-tile-key="asg"]').click();
+      await pupil.locator('[data-step-key="asg"] button').click();
       await pupil.locator(`[data-assignment="${assignmentId}"] [data-asg]`).click();
       await pupil.locator('#pyBtn').click();
       await expect(pupil.locator('#pyCode')).toHaveValue('print("current work")');
@@ -218,7 +218,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
 
     await test.step('Reload restores the acknowledged answer; finishing is idempotent', async () => {
       await pupil.reload();
-      await pupil.locator('[data-tile-key="asg"]').click();
+      await pupil.locator('[data-step-key="asg"] button').click();
       await pupil.locator(`[data-assignment="${assignmentId}"] [data-asg]`).click();
       await pupil.locator(`[data-wk-go="${fixture.task}"]`).click();
       await expect(pupil.locator('#answerInputs input')).toHaveValue('12');

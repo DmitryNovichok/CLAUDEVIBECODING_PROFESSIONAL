@@ -296,7 +296,7 @@ test('closed work has no urgent badge, tomorrow uses a calendar day', () => {
   const now = new Date(2026,10,8,23,30).getTime();
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } }
   const c = vm.createContext({Date:Clock,asgFinished:a=>!!a.closed});
-  vm.runInContext(sourceBetween('src/app/12-sets.js', '  function asgDueBadge(', '  let asgTab'), c);
+  vm.runInContext(sourceBetween('src/app/12-sets.js', '  function asgDueBadge(', '  async function loadAssignments()'), c);
   c.a = {due:(now+3600000)/1000};
   assert.match(vm.runInContext('asgDueBadge(a)',c),/Сдать завтра/);
   c.a.closed = now/1000;
@@ -594,7 +594,7 @@ test('jumping over a modal restores the target route, including Forward', () => 
 });
 
 function hubPlanContext() {
-  const c=vm.createContext({SERVER:false,student:null,DAILY_STATE:'loading',dailyNotice:()=> 'Загружаем задание…',ASG:[], asgOrder:()=>0, DAILY:null, hubWeakNums:()=>[],
+  const c=vm.createContext({SERVER:false,student:null,DAILY_STATE:'loading',isClassPupil:()=>false,asgIsNew:()=>false,asgFinished:a=>!!a.finished,ASG_ERROR:false,dailyNotice:()=> 'Загружаем задание…',ASG:[], asgOrder:()=>0, DAILY:null, hubWeakNums:()=>[],
     hubDueCount:()=>0, fireNeed:()=>3, hubTodayCount:()=>0, hubMins:()=>'',
     numLabel:n=>String(n), plural:()=>'', fmtMs:()=>'', viewPrefs:()=>({focus:false})});
   vm.runInContext(sourceBetween('src/app/13c-hub.js', '  function hubPlan()', '  // ------------------------------------------------------------ разделы'),c);
@@ -671,17 +671,27 @@ test('teacher profile keeps the latest student after reversed response order',as
 });
 function assignmentLoadContext() {
   const requests=[];
-  const c=vm.createContext({SERVER:true,student:{sid:1},ASG:[{id:'saved'}],ASG_IN_CLASS:true,ASG_ERROR:false,asgLoadVersion:0,backStack:[],
+  const c=vm.createContext({SERVER:true,student:{sid:1},ASG:[{id:'saved'}],ASG_IN_CLASS:true,ASG_ERROR:false,asgPageLoading:false,asgTarget:null,asgTab:'active',asgLoadVersion:0,backStack:[],
     api:()=>{const r=deferred();requests.push(r);return r.promise;},
     $:()=>null,renderAsgCard:()=>{},renderAsgPage:()=>{},hubRefresh:()=>{},wkLive:()=>false,asgNotices:()=>{},noticesLoad:()=>{}});
   vm.runInContext(sourceBetween('src/app/12-sets.js','  function resetAssignments()', '  const fmtDay'),c);
   vm.runInContext(sourceBetween('src/app/12-sets.js','  async function loadAssignments()', '  /** Напоминания'),c);
   return {c,requests};
 }
+test('interactive pupil login loads the teacher assignments as well as progress',async()=>{
+  const calls=[];
+  const c=vm.createContext({loginDialog:async()=>({sid:12}),applyMe:()=>{},askConsent:async()=>{},
+    loadHistory:async()=>calls.push('history'),loadCourseSets:async()=>calls.push('course'),loadAssignments:async()=>calls.push('assignments')});
+  vm.runInContext(sourceBetween('src/app/06-server-sync.js','  async function askName()','  // ---- согласие'),c);
+  await c.askName();
+  assert.deepEqual(calls.sort(),['assignments','course','history']);
+});
 test('assignment network errors retain the last known work and recover',async()=>{
   const h=assignmentLoadContext();const first=h.c.loadAssignments();h.requests[0].reject(Error('offline'));await first;
   assert.equal(h.c.ASG[0].id,'saved');assert.equal(h.c.ASG_ERROR,true);assert.equal(h.c.ASG_IN_CLASS,true);
-  const second=h.c.loadAssignments();h.requests[1].resolve({assignments:[{id:'fresh'}],in_class:true});await second;
+  const invalid=h.c.loadAssignments();h.requests[1].resolve({});await invalid;
+  assert.equal(h.c.ASG[0].id,'saved');assert.equal(h.c.ASG_ERROR,true);
+  const second=h.c.loadAssignments();h.requests[2].resolve({assignments:[{id:'fresh'}],in_class:true});await second;
   assert.equal(h.c.ASG[0].id,'fresh');assert.equal(h.c.ASG_ERROR,false);
 });
 test('assignment refresh rejects old responses and never keeps another account work',async()=>{
@@ -699,8 +709,8 @@ test('fully entered strict work stays pending until it is submitted',()=>{
   assert.equal(vm.runInContext('asgPending({strict:true,finished:123})',c),false);
   assert.equal(vm.runInContext('asgPending({strict:false})',c),false);
   const h=hubPlanContext();h.ASG=[{id:1,title:'Демо',strict:true,tasks:['a'],done:['a']}];
-  h.asgPending=()=>true;h.asgRemaining=()=>0;
-  const item=h.hubPlan()[0];assert.equal(item.key,'asg:1');assert.equal(item.btn,'Завершить');
+  h.isClassPupil=()=>true;h.asgRemaining=()=>0;
+  const item=h.hubPlan()[0];assert.equal(item.key,'asg');assert.equal(item.btn,'Открыть');assert.ok(item.meta.includes('осталось сдать работу'));
 });
 test('daily training has a finite goal and the plan can reach 100 percent',()=>{
   const c=hubPlanContext();c.hubTodayCount=()=>4;

@@ -151,9 +151,11 @@ class TeacherWorkHandlers:
         cid = svc.to_int(data.get("id"))
         if not self.sees_class(cid):
             return self.err(404, "класс не найден")
+        members = [r["id"] for r in db.q("SELECT id FROM students WHERE class_id=?", (cid,))]
         db.x("UPDATE students SET class_id=NULL WHERE class_id=?", (cid,))      # ученики возвращаются в «нераспределённые»
         db.x("DELETE FROM assignments WHERE class_id=?", (cid,))
         db.x("DELETE FROM classes WHERE id=?", (cid,))
+        svc.live_class(db, cid, members)
         return self.send_json({"ok": True})
 
     def teacher_class_members(self, method, path, qs, data):
@@ -170,6 +172,7 @@ class TeacherWorkHandlers:
                 db.x("UPDATE students SET class_id=?, teacher_id=? WHERE id=?", (cid, owner, sid))
             else:
                 db.x("UPDATE students SET class_id=? WHERE id=?", (cid, sid))
+        svc.live_class(db, cid, ids)
         return self.send_json({"ok": True, "moved": len(ids)})
 
     def teacher_class_stats(self, method, path, qs, data):
