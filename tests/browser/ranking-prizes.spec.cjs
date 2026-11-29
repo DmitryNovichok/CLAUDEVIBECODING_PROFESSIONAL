@@ -52,13 +52,6 @@ test('pupil sees the advertised calendar and league prizes, separately from stre
   } finally { await teacher.close(); }
 
   await seedBrowser(context, fixture);
-  // The fixture pupil has already seen this school's weekly summary, including
-  // Sunday evening in the pupil's timezone when school is already on Monday.
-  const boardUrl = fixture.origin + '/api/leaderboard';
-  const boardState = await (await context.request.get(boardUrl)).json();
-  const seen = await context.request.post(boardUrl, {headers:{Origin:fixture.origin},
-    data:{claim_week:boardState.boards.league.week, already_seen:true}});
-  expect(seen.ok()).toBe(true);
   const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/leaderboard' && r.ok());
   await page.goto(fixture.origin);
   const {boards} = await (await response).json();

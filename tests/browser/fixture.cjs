@@ -46,6 +46,16 @@ async function startFixture({script = 'app_fixture.py', startupMs = 30000, shutd
   } catch (error) {await stop(); throw error;}
 }
 
+function seedPupilUi(sid) {
+  if (window !== window.top) return;
+  localStorage.setItem('egeshka.tour.v1.' + sid, '1');
+  localStorage.setItem('egeshka.stories.labs-lessons-2026-11.' + sid, '1');
+  localStorage.setItem('egeshka.pad.rewards-2026-11.' + sid, '1');
+  // Match the school's ranking calendar even when the browser is still on Sunday.
+  const schoolDay = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Moscow'}).format(new Date());
+  localStorage.setItem('egeTrainer.lbShown.' + sid, schoolDay);
+}
+
 async function seedBrowser(context, fixture, role = 'pupil', account) {
   // Runtime download must use the pinned local Pyodide, never a public CDN.
   await context.route('**/*', route => {
@@ -63,14 +73,7 @@ async function seedBrowser(context, fixture, role = 'pupil', account) {
   } else {
     const pupil = account || fixture.student;
     await context.addCookies([{name:'egest',value:pupil.token,url:fixture.origin,httpOnly:true,sameSite:'Lax'}]);
-    await context.addInitScript(sid => {
-      if (window !== window.top) return;
-      localStorage.setItem('egeshka.tour.v1.' + sid, '1');
-      localStorage.setItem('egeshka.stories.labs-lessons-2026-11.' + sid, '1');
-      localStorage.setItem('egeshka.pad.rewards-2026-11.' + sid, '1');   // новость «Монеты за помощь сайту»
-      const d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-      localStorage.setItem('egeTrainer.lbShown.' + sid, day);
-    }, pupil.sid);
+    await context.addInitScript(seedPupilUi, pupil.sid);
   }
 }
-module.exports = {startFixture, seedBrowser};
+module.exports = {startFixture, seedBrowser, seedPupilUi};

@@ -2,7 +2,7 @@
 // No grading/auth API is mocked. One real answer response is held to distinguish
 // a pending request from a server acknowledgement; the original bytes are released.
 const {test, expect} = require('@playwright/test');
-const {startFixture, seedBrowser} = require('./fixture.cjs');
+const {startFixture, seedBrowser, seedPupilUi} = require('./fixture.cjs');
 const {recordUI} = require('./ui-evidence.cjs');
 let fixture;
 test.use({reducedMotion: 'reduce'});
@@ -79,15 +79,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       expect(pupilId).toBeGreaterThan(0);
       await expect(pupil.locator('#loginModal')).toBeHidden();
       // Suppress only introductory tours after real registration, not auth or work.
-      await pupilContext.addInitScript(sid => {
-        if (window !== window.top) return;
-        localStorage.setItem('egeshka.tour.v1.' + sid, '1');
-        localStorage.setItem('egeshka.stories.labs-lessons-2026-11.' + sid, '1');
-        localStorage.setItem('egeshka.pad.rewards-2026-11.'+sid,'1');
-        const d = new Date();
-        localStorage.setItem('egeTrainer.lbShown.' + sid,
-          `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`);
-      }, pupilId);
+      await pupilContext.addInitScript(seedPupilUi, pupilId);
       await pupil.reload();
       await expect(pupil.locator('[data-hub-n="5"]')).toBeVisible();
       const profile = await browserJson(pupil, '/api/me');
