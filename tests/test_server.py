@@ -129,6 +129,21 @@ class ServerTest(unittest.TestCase):
             pass
         return (r.status, data, r.getheader("Set-Cookie") or "") if hdrs else (r.status, data)
 
+    @staticmethod
+    def pupil_code(tok, real):
+        sid = server.APP.db.q("SELECT student_id FROM student_sessions WHERE token=?", (tok,), one=True)["student_id"]
+        bank = server.APP.bank
+        return bank.codes.code(sid, bank.stored_pid(real))
+
+    @staticmethod
+    def pupil_real(sid, code):
+        bank = server.APP.bank
+        return bank.stored_real(bank.codes.reverse(sid).get(code))
+
+    def real_for_token(self, token, code):
+        sid = server.APP.db.q("SELECT student_id FROM student_sessions WHERE token=?", (token,), one=True)["student_id"]
+        return self.pupil_real(sid, code)
+
     def public_bank(self, tok):
         """Метаданные и условия маленького тестового банка, загруженные порциями."""
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -453,7 +468,7 @@ class ServerTest(unittest.TestCase):
             self.assertNotIn(leak, body, leak)
         self.assertIn("vk.com/a", body)                    # ссылки на авторов остаются
         self.assertIn("5.xlsx", body)                      # имя файла без номера задания
-        pid = server.APP.bank.pid("b:5")
+        pid = self.pupil_code(tok, "b:5")
         self.assertIn(pid, body)
         # ссылка на источник приходит только вместе с ответом
         self.req("POST", "/api/open", {"task": pid}, tok)
@@ -507,8 +522,8 @@ class ServerTest(unittest.TestCase):
         tok = self.login("Авторов Антон")
         body = self.public_bank(tok)
         tasks = {t["id"]: t for t in json.loads(body[body.index("{"):body.index("\n/*html*/")].rstrip().rstrip(";"))["tasks"]}
-        self.assertEqual(tasks[server.APP.bank.pid("b:6")].get("au"), 1)
-        self.assertNotIn("au", tasks[server.APP.bank.pid("b:27")])
+        self.assertEqual(tasks[self.pupil_code(tok, "b:6")].get("au"), 1)
+        self.assertNotIn("au", tasks[self.pupil_code(tok, "b:27")])
         self.assertTrue(self.req("GET", "/api/me", token=tok)[1]["rules"]["authored"])
         # переключатель — только у учителя
         self.assertEqual(self.req("POST", "/api/admin/authored", {"on": False})[0], 401)
@@ -555,7 +570,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(st, 200, d)
         st, d = self.req("GET", "/api/assignments", token=tok)
         a = d["assignments"][0]
-        pid5, pid6 = server.APP.bank.pid("b:5"), server.APP.bank.pid("b:6")
+        pid5, pid6 = self.pupil_code(tok, "b:5"), self.pupil_code(tok, "b:6")
         self.assertEqual((a["title"], len(a["tasks"]), a["done"], a["strict"]), ("Графы", 2, [], True))   # любая подборка — контрольная
         self.assertNotIn("b:5", json.dumps(d))                             # настоящие id ученику не уходят
         self.assertEqual(self.check(tok, pid5, answer="12")[0], 403)       # задание подборки — только через контрольную
@@ -595,7 +610,7 @@ class ServerTest(unittest.TestCase):
         aid = d["id"]
         a = self.req("GET", "/api/assignments", token=tok)[1]["assignments"][0]
         self.assertEqual((a["kind"], a.get("strict"), a["score"]["tried"], a["score"]["grade"]), ("practice", None, 0, None))
-        pid5, pid6, pid27 = (server.APP.bank.pid(x) for x in ("b:5", "b:6", "b:27"))
+        pid5, pid6, pid27 = (self.pupil_code(tok, x) for x in ("b:5", "b:6", "b:27"))
         self.req("POST", "/api/open", {"assignment": aid, "task": pid5}, tok)
         st, r = self.check(tok, pid5, answer="12", reason="asg", assignment=aid)
         self.assertEqual(st, 200)
@@ -653,14 +668,14 @@ class ServerTest(unittest.TestCase):
             aid = self.admin("POST", "/api/admin/assignment/save", {"class_id": cid, "title": "СР-1", "kind": "self",
                                                                     "tasks": ["b:5", "b:27"]})[1]["id"]
             self.req("POST", "/api/asg/start", {"id": aid}, tok)
-            self.req("POST", "/api/asg/answer", {"id": aid, "task": server.APP.bank.pid("b:5"), "answer": "12"}, tok)
-            self.req("POST", "/api/asg/answer", {"id": aid, "task": server.APP.bank.pid("b:27"), "answer": "1 1"}, tok)
+            self.req("POST", "/api/asg/answer", {"id": aid, "task": self.pupil_code(tok, "b:5"), "answer": "12"}, tok)
+            self.req("POST", "/api/asg/answer", {"id": aid, "task": self.pupil_code(tok, "b:27"), "answer": "1 1"}, tok)
             self.req("POST", "/api/asg/finish", {"id": aid}, tok)
             # работа над ошибками: ошибка в №27 — похожее задание №27 (того же типа), а №5 решён верно — его нет
             mine = self.req("GET", "/api/assignments", token=tok)[1]["assignments"]
             fix = next(x for x in mine if x.get("personal") == "fix")
             self.assertEqual(fix["kind"], "practice")
-            self.assertEqual([server.APP.bank.real(i) for i in fix["tasks"]], ["b:27x"])
+            self.assertEqual(fix["tasks"], [self.pupil_code(tok, "b:27x")])
             self.assertTrue(fix["title"].startswith("Работа над ошибками"))
             # журнал: личная серия — одна колонка; прогноз
             server.APP.db.x("UPDATE students SET forecast=70, fc=? WHERE id=?",
@@ -741,13 +756,13 @@ class ServerTest(unittest.TestCase):
         a = self.req("GET", "/api/assignments", token=tok)[1]["assignments"][0]
         self.assertTrue(a["strict"])
         a2 = self.req("GET", "/api/assignments", token=tok2)[1]["assignments"][0]
-        self.assertEqual(sorted(a["tasks"]), sorted(a2["tasks"]))                    # те же задания, порядок у каждого свой
+        self.assertEqual({self.pupil_real(me, x) for x in a["tasks"]}, {self.pupil_real(me2, x) for x in a2["tasks"]})                    # те же задания, порядок у каждого свой
         self.assertEqual(a["tasks"], self.req("GET", "/api/assignments", token=tok)[1]["assignments"][0]["tasks"])  # и не меняется
         self.assertEqual([server.asg_order(list("abcdefghij"), aid, me) for _ in range(2)][0], server.asg_order(list("abcdefghij"), aid, me))
         self.assertNotEqual(server.asg_order(list("abcdefghij"), aid, me), server.asg_order(list("abcdefghij"), aid, me2))
         self.assertEqual((a["items"], a["started"], a["done"]), (4, None, []))       # №19–21 — два вопроса отдельно
-        pid5, pid27 = server.APP.bank.pid("b:5"), server.APP.bank.pid("b:27")
-        p19, p20 = server.APP.bank.pid("b:g19"), server.APP.bank.pid("b:g20")
+        pid5, pid27 = self.pupil_code(tok, "b:5"), self.pupil_code(tok, "b:27")
+        p19, p20 = self.pupil_code(tok, "b:g19"), self.pupil_code(tok, "b:g20")
         # в обычной тренировке задание контрольной не проверить
         self.assertEqual(self.req("POST", "/api/check", {"task": pid5, "answer": "12"}, tok)[0], 403)
         self.assertEqual(self.req("POST", "/api/asg/answer", {"id": aid, "task": pid5, "answer": "12"}, tok)[0], 409)  # не начата
@@ -765,7 +780,7 @@ class ServerTest(unittest.TestCase):
         self.req("POST", "/api/asg/answer", {"id": aid, "task": pid27, "answer": "10 99"}, tok)      # половина №27
         self.req("POST", "/api/asg/answer", {"id": aid, "task": p19, "answer": "5"}, tok)
         st, r = self.req("POST", "/api/asg/answer", {"id": aid, "task": p20, "answer": "4"}, tok)
-        self.assertEqual(sorted(r["done"]), sorted([pid5, pid27, server.APP.bank.pid("b:g")]))
+        self.assertEqual(sorted(r["done"]), sorted([pid5, pid27, self.pupil_code(tok, "b:g")]))
         self.req("POST", "/api/asg/away", {"id": aid}, tok)
         self.req("POST", "/api/asg/away", {"id": aid, "kind": "fs"}, tok)
         self.req("POST", "/api/asg/away", {"id": aid, "kind": "fs"}, tok)
@@ -805,7 +820,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.req("GET", f"/api/asg/review?id={aid}", token=tok2)[0], 409)     # не сдала — разбора нет
         # вторая ученица начала, учитель завершает для всех — оценка ставится по сданному
         self.req("POST", "/api/asg/start", {"id": aid}, tok2)
-        self.req("POST", "/api/asg/answer", {"id": aid, "task": pid5, "answer": "12"}, tok2)
+        self.req("POST", "/api/asg/answer", {"id": aid, "task": self.pupil_code(tok2, "b:5"), "answer": "12"}, tok2)
         st, c = self.admin("POST", "/api/admin/asg/close", {"id": aid})
         self.assertEqual((st, c["finished"]), (200, 1))
         st, rv = self.req("GET", f"/api/asg/review?id={aid}", token=tok)    # завершена для всех — разбор открыт
@@ -829,7 +844,7 @@ class ServerTest(unittest.TestCase):
         # верно, но быстрее минуты с открытия задания (по часам сервера) — −1 XP вместо опыта
         tok = self.login("Быстров Борис")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        pid5, pid6 = server.APP.bank.pid("b:5"), server.APP.bank.pid("b:6")
+        pid5, pid6 = self.pupil_code(tok, "b:5"), self.pupil_code(tok, "b:6")
         self.req("POST", "/api/open", {"task": pid5}, tok)
         server.OPENED.get(sid, "b:5")["ts"] -= 20                            # открыл 20 секунд назад
         st, r = self.check(tok, pid5, answer="12", spent_ms=999999)            # клиент «сказал» больше — верим серверу
@@ -853,7 +868,7 @@ class ServerTest(unittest.TestCase):
         # лазейка из журнала: одно и то же задание по кругу с «почему выдано: asg» — каждый раз опыт
         tok = self.login("Кругов Костя")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        pid5 = server.APP.bank.pid("b:5")
+        pid5 = self.pupil_code(tok, "b:5")
         xp = []
         for reason in ("new", "asg", "asg", "work", "asg"):
             self.req("POST", "/api/open", {"task": pid5}, tok)
@@ -901,7 +916,7 @@ class ServerTest(unittest.TestCase):
         # лазейка: ошибиться дважды → увидеть правильный ответ → открыть задание снова и ввести его
         tok = self.login("Лазейкин Лёва")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        pid6 = server.APP.bank.pid("b:6")
+        pid6 = self.pupil_code(tok, "b:6")
         self.req("POST", "/api/open", {"task": pid6}, tok)
         server.OPENED.get(sid, "b:6")["ts"] -= 120
         self.check(tok, pid6, answer="1")
@@ -915,7 +930,7 @@ class ServerTest(unittest.TestCase):
         h = self.req("GET", "/api/history", token=tok)[1]["h"]
         self.assertEqual([x[10] for x in h], [0, 1])                         # сайт тоже знает, что ответ не засчитан
         # а задание, ответ на которое не показывали, — как обычно
-        pid5 = server.APP.bank.pid("b:5")
+        pid5 = self.pupil_code(tok, "b:5")
         self.req("POST", "/api/open", {"task": pid5}, tok)
         server.OPENED.get(sid, "b:5")["ts"] -= 120
         st, r = self.check(tok, pid5, answer="12")
@@ -1003,7 +1018,7 @@ class ServerTest(unittest.TestCase):
         self.req("POST", "/api/course/unlock", {"password": "лиса2026"}, tok)
         st, d = self.req("GET", "/api/course/sets", token=tok)
         self.assertEqual(st, 200, d)
-        p5 = server.APP.bank.pid("b:5")
+        p5 = self.pupil_code(tok, "b:5")
         self.assertIn(p5, [i for v in d["sets"]["5"].values() for i in v])                     # задание №5 попало в подборки урока
         (server.HERE / "course").mkdir(exist_ok=True)
         (server.HERE / "course" / "5.json").write_text((Path(__file__).resolve().parent.parent / "course" / "5.json").read_text(encoding="utf-8"), encoding="utf-8")
@@ -1240,7 +1255,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(st, 200, d)
         self.assertIsNone(d["task"])                                      # какое задание — только после «Решать»
         d = self.req("POST", "/api/daily/start", {}, tok)[1]
-        real = server.APP.bank.real(d["task"])
+        real = self.real_for_token(tok, d["task"])
         ans = next(t for t in BANK["tasks"] if t["id"] == real)["ans"]
         self.req("POST", "/api/open", {"task": d["task"]}, tok)
         old_min, server.DAILY_MIN_SEC = server.DAILY_MIN_SEC, {n: 0 for n in range(1, 28)}
@@ -1298,7 +1313,7 @@ class ServerTest(unittest.TestCase):
         self.assertIsNone(d["started"])
         d = self.req("POST", "/api/daily/start", {}, tok)[1]
         self.assertEqual(self.req("POST", "/api/daily/start", {}, tok)[1], d)   # второй вход — то же задание и время
-        real = server.APP.bank.real(d["task"])
+        real = self.real_for_token(tok, d["task"])
         ans = next(t for t in BANK["tasks"] if t["id"] == real)["ans"]
         self.req("POST", "/api/open", {"task": d["task"]}, tok)
         started = self.req("GET", "/api/daily", token=tok)[1]["started"]
@@ -1317,10 +1332,10 @@ class ServerTest(unittest.TestCase):
         da = self.req("POST", "/api/daily/start", {}, ta)[1]
         db_ = self.req("POST", "/api/daily/start", {}, tb)[1]
         base = server.APP.bank.tasks[server.daily_task_id()]
-        for d in (da, db_):
-            t = server.APP.bank.tasks[server.APP.bank.real(d["task"])]
+        for token, d in ((ta, da), (tb, db_)):
+            t = server.APP.bank.tasks[self.real_for_token(token, d["task"])]
             self.assertEqual((t["n"], t.get("c")), (base["n"], base.get("c")))
-        real = server.APP.bank.real(da["task"])
+        real = self.real_for_token(ta, da["task"])
         ans = next(t for t in BANK["tasks"] if t["id"] == real)["ans"]
         self.req("POST", "/api/open", {"task": da["task"]}, ta)
         st, r = self.check(ta, da["task"], answer=ans)
@@ -1347,7 +1362,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((inv["status"], inv["opponent"]), ("active", "Дуэлев А."))
         tasks = self.req("POST", "/api/duel/start", {"id": did}, ta)[1]["tasks"]
         for pid in tasks:                                                 # Аркадий решает всё верно
-            real = server.APP.bank.real(pid)
+            real = self.real_for_token(ta, pid)
             self.req("POST", "/api/open", {"task": pid}, ta)
             self.check(ta, pid, answer=next(t for t in BANK["tasks"] if t["id"] == real)["ans"])
         self.req("POST", "/api/duel/finish", {"id": did}, ta)
@@ -1439,7 +1454,7 @@ class ServerTest(unittest.TestCase):
         cs, pupil = stream({"X-Token": tok})
         self.assertEqual(self.req("POST", "/api/support", {"kind": "bug", "text": "Не открывается задание"}, tok)[0], 200)
         self.assertEqual(teacher(), "feed")
-        self.check(tok, "b:5", answer="12")
+        self.check(tok, self.pupil_code(tok, "b:5"), answer="12")
         self.assertEqual(teacher(), "feed")
         got = {pupil(), pupil()}
         self.assertEqual(got, {"mine", "rate"})   # верный ответ: другим вкладкам ученика — «мои данные», классу — рейтинг
@@ -1560,9 +1575,9 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(server.APP.bank.tasks[x]["n"], server.APP.bank.tasks[y]["n"])
         # Антон (b в дуэли) решает всё, Борис (a) — ничего
         tasks = self.req("POST", "/api/duel/start", {"id": did}, ta)[1]["tasks"]
-        self.assertEqual([server.APP.bank.real(p) for p in tasks], tb_tasks)
+        self.assertEqual([self.real_for_token(ta, p) for p in tasks], tb_tasks)
         for pid in tasks:
-            real = server.APP.bank.real(pid)
+            real = self.real_for_token(ta, pid)
             self.req("POST", "/api/open", {"task": pid}, ta)
             self.check(ta, pid, answer=next(t for t in BANK["tasks"] if t["id"] == real)["ans"])
         self.req("POST", "/api/duel/finish", {"id": did}, ta)
@@ -1697,7 +1712,7 @@ class ServerTest(unittest.TestCase):
     def tour_play(self, tok, mid, solve):
         tasks = self.req("POST", "/api/tour/start", {"match": mid}, tok)[1]["tasks"]
         for pid in tasks[:solve]:
-            real = server.APP.bank.real(pid)
+            real = self.real_for_token(tok, pid)
             self.req("POST", "/api/open", {"task": pid}, tok)
             self.check(tok, pid, answer=next(t for t in BANK["tasks"] if t["id"] == real)["ans"])
         self.req("POST", "/api/tour/finish", {"match": mid}, tok)
@@ -2203,7 +2218,7 @@ class ServerTest(unittest.TestCase):
         self.admin("POST", "/api/admin/class/members", {"class_id": cid, "students": [me]})
         aid = self.admin("POST", "/api/admin/assignment/save", {"class_id": cid, "title": "СР-тип", "kind": "self", "tasks": ["b:5", "b:6"]})[1]["id"]
         self.req("POST", "/api/asg/start", {"id": aid}, tok)
-        self.req("POST", "/api/asg/answer", {"id": aid, "task": server.APP.bank.pid("b:5"), "answer": "12"}, tok)
+        self.req("POST", "/api/asg/answer", {"id": aid, "task": self.pupil_code(tok, "b:5"), "answer": "12"}, tok)
         st, d = self.admin("POST", "/api/admin/assignment/save", {"id": aid, "class_id": cid, "title": "СР-тип", "kind": "practice", "tasks": ["b:5", "b:6"]})
         self.assertEqual((st, d.get("ended")), (200, 1), d)
         row = server.APP.db.q("SELECT kind, strict FROM assignments WHERE id=?", (aid,), one=True)
@@ -2239,8 +2254,8 @@ class ServerTest(unittest.TestCase):
         st, d = self.admin("POST", "/api/admin/class/goal", {"id": cid, "goal_tasks": 300, "goal_reward": "отменю домашку",
                                                              "battle": True})
         self.assertEqual((st, d["goal_tasks"]), (200, 300))
-        self.req("POST", "/api/open", {"task": server.APP.bank.pid("b:5")}, tok)
-        self.check(tok, server.APP.bank.pid("b:5"), answer="12")
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:5")}, tok)
+        self.check(tok, self.pupil_code(tok, "b:5"), answer="12")
         cl = next(c for c in self.req("GET", "/api/leaderboard", token=tok)[1]["boards"]["classes"]["list"] if c["mine"])
         self.assertEqual((cl["name"], cl["goal"], cl["reward"], cl["solved"]), ("9Ц", 300, "отменю домашку", 1))
         self.assertGreater(cl["xp"], 0)
@@ -2251,7 +2266,7 @@ class ServerTest(unittest.TestCase):
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
         cid = self.admin("POST", "/api/admin/class/save", {"name": "8Ж"})[1]["id"]
         self.admin("POST", "/api/admin/class/members", {"class_id": cid, "students": [sid]})
-        p5, p6 = server.APP.bank.pid("b:5"), server.APP.bank.pid("b:6")
+        p5, p6 = self.pupil_code(tok, "b:5"), self.pupil_code(tok, "b:6")
         self.req("POST", "/api/open", {"task": p5}, tok)
         self.check(tok, p5, answer="12")                                  # верно с 1-й
         self.req("POST", "/api/open", {"task": p6}, tok)
@@ -2286,7 +2301,7 @@ class ServerTest(unittest.TestCase):
     def test_activity_logged_for_teacher(self):
         tok = self.login("Уходов Ульян")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        pid = server.APP.bank.pid("b:6")
+        pid = self.pupil_code(tok, "b:6")
         st, _ = self.req("POST", "/api/activity", {"events": [{"kind": "away", "dur": 42, "task": pid},
                                                               {"kind": "shot", "task": pid, "exam": 1},
                                                               {"kind": "hack"}]}, tok)
@@ -2303,7 +2318,7 @@ class ServerTest(unittest.TestCase):
         # для ученика и отметка ai учителю; просто неверный — без отметки; у 19–21 и ответа из двух чисел ловушки нет
         tok = self.login("Ловушкин Лев")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        p5, p27, pg = (server.APP.bank.pid(x) for x in ("b:5", "b:27", "b:g"))
+        p5, p27, pg = (self.pupil_code(tok, x) for x in ("b:5", "b:27", "b:g"))
         k = self.req("POST", "/api/open", {"task": p5}, tok)[1]["trap"]
         self.assertTrue(server.TRAP_MIN <= k < server.TRAP_MIN + server.TRAP_SPAN and k % 10, k)
         self.assertEqual(self.req("POST", "/api/open", {"task": p5}, tok)[1]["trap"], k)
@@ -2314,9 +2329,10 @@ class ServerTest(unittest.TestCase):
         self.check(tok, p5, answer="12")                               # со второй попытки верно — отметка остаётся
         tok2 = self.login("Промахов Пётр")
         sid2 = self.req("GET", "/api/me", token=tok2)[1]["sid"]
-        k2 = self.req("POST", "/api/open", {"task": p5}, tok2)[1]["trap"]
-        self.check(tok2, p5, answer=str(12 + k2 + 1))
-        self.check(tok2, p5, answer=str(12 + k))                       # чужое K — просто ошибка (если K совпали — пропускаем)
+        second_p5 = self.pupil_code(tok2, "b:5")
+        k2 = self.req("POST", "/api/open", {"task": second_p5}, tok2)[1]["trap"]
+        self.check(tok2, self.pupil_code(tok2, "b:5"), answer=str(12 + k2 + 1))
+        self.check(tok2, self.pupil_code(tok2, "b:5"), answer=str(12 + k))                       # чужое K — просто ошибка (если K совпали — пропускаем)
         flags = lambda sid_: [a["flags"] for a in self.admin("GET", f"/api/admin/student?id={sid_}&from=0")[1]["attempts"] if a["task_id"] == "b:5"]
         self.assertEqual(flags(sid), ["ai"])
         self.assertEqual(flags(sid2), ["ai"] if k2 == k else [None])
@@ -2380,7 +2396,7 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(hasattr(server, "bot_reasons"))
         tok = self.login("Роботов Роман")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        p5 = server.APP.bank.pid("b:5")
+        p5 = self.pupil_code(tok, "b:5")
         self.req("POST", "/api/open", {"task": p5}, tok)
         st, d = self.check(tok, p5, answer="12", bot={"mv": 1, "clk": 3, "tclk": 3, "wd": 1})
         self.assertEqual(st, 200)
@@ -2392,7 +2408,7 @@ class ServerTest(unittest.TestCase):
         # ⚠ — вернулся после долгого ухода и сразу верно; 📋 — ответ вставлен; сводка «вне тренажёра» и строгий режим варианта
         tok = self.login("Честнов Чеслав")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        p5, p6 = server.APP.bank.pid("b:5"), server.APP.bank.pid("b:6")
+        p5, p6 = self.pupil_code(tok, "b:5"), self.pupil_code(tok, "b:6")
         self.req("POST", "/api/open", {"task": p5}, tok)
         self.check(tok, p5, answer="12", away=1, away_sec=95, back_sec=8)
         self.req("POST", "/api/open", {"task": p6}, tok)
@@ -2409,8 +2425,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(next(e for e in d["away_log"] if e["kind"] == "away")["n"], 5)
         # без долгого ухода и без вставки — без отметок
         tok2 = self.login("Чистов Чеслав")
-        self.req("POST", "/api/open", {"task": p5}, tok2)
-        self.check(tok2, p5, answer="12", back_sec=None)
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok2, "b:5")}, tok2)
+        self.check(tok2, self.pupil_code(tok2, "b:5"), answer="12", back_sec=None)
         sid2 = self.req("GET", "/api/me", token=tok2)[1]["sid"]
         self.assertIsNone(self.admin("GET", f"/api/admin/student?id={sid2}&from=0")[1]["attempts"][0]["flags"])
         # статистика класса: отметки и время вне тренажёра
@@ -2425,7 +2441,7 @@ class ServerTest(unittest.TestCase):
     def test_solutions_student_and_teacher(self):
         tok = self.login("Решалов Роман")
         sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
-        pid = server.APP.bank.pid("b:5")
+        pid = self.pupil_code(tok, "b:5")
         st, _ = self.req("POST", "/api/solution", {"task": pid, "code": "print(12)"}, tok)
         self.assertEqual(st, 200)
         st, d = self.req("GET", "/api/solution?task=" + pid, token=tok)
@@ -2445,7 +2461,7 @@ class ServerTest(unittest.TestCase):
         self.admin("POST", "/api/admin/task-solution", {"task": "b:6", "text": "ответ 7 — перебором"})
         st, d = self.admin("GET", "/api/admin/task?id=b:6")
         self.assertEqual(d["teacher_sol"], "ответ 7 — перебором")
-        p6 = server.APP.bank.pid("b:6")
+        p6 = self.pupil_code(tok, "b:6")
         self.req("POST", "/api/open", {"task": p6}, tok)
         st, r = self.check(tok, p6, answer="1")
         self.assertNotIn("tsol", r)
@@ -2544,7 +2560,7 @@ class ServerTest(unittest.TestCase):
         me = self.req("GET", "/api/me", token=tok)[1]
         self.assertTrue(me["teacher"])
         self.assertTrue(me["course"])                                        # курс учителю открыт без пароля
-        pid = server.APP.bank.pid("b:5")
+        pid = self.pupil_code(tok, "b:5")
         self.req("POST", "/api/open", {"task": pid}, tok)
         self.assertEqual(self.check(tok, pid, answer="12")[0], 200)
         lb = self.req("GET", "/api/leaderboard", token=tok)[1]
@@ -2566,7 +2582,7 @@ class ServerTest(unittest.TestCase):
     def test_site_stats_counts(self):
         self.req("GET", "/")
         tok = self.login("Статистиков Сергей")
-        pid = server.APP.bank.pid("b:6")
+        pid = self.pupil_code(tok, "b:6")
         self.req("POST", "/api/open", {"task": pid}, tok)
         self.check(tok, pid, answer="7")
         st, d = self.admin("GET", "/api/admin/site-stats")
@@ -2620,7 +2636,7 @@ class ServerTest(unittest.TestCase):
     def test_find_returns_code_and_is_limited(self):
         tok = self.login("Поисков Пётр")
         st, d = self.req("GET", "/api/find?q=g20", token=tok)
-        self.assertEqual(d["task"], server.APP.bank.pid("b:g"))   # вопрос 20 открывает всю игру 19–21
+        self.assertEqual(d["task"], self.pupil_code(tok, "b:g"))   # вопрос 20 открывает всю игру 19–21
         self.assertEqual(self.req("GET", "/api/find?q=nothing", token=tok)[0], 404)
         for _ in range(server.FAIL_LIMIT["find"]):
             self.req("GET", "/api/find?q=5", token=tok)
@@ -2634,7 +2650,7 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(bank.snippet("b:g20").startswith(f"#{sn} · "))     # учитель видит номер рядом с условием
         tok = self.login("Номеров Ной")
         st, d = self.req("GET", "/api/find?q=%23" + str(sn), token=tok)
-        self.assertEqual(d["task"], bank.pid("b:g"))
+        self.assertEqual(d["task"], self.pupil_code(tok, "b:g"))
         self.assertEqual(self.req("GET", "/api/find?q=%23999999", token=tok)[0], 404)
         self.assertEqual(bank.pubs["b:g"]["sn"], sn)
         # номер закреплён: при перезагрузке банка выданные номера не меняются, новое задание получает следующий
@@ -2657,7 +2673,7 @@ class ServerTest(unittest.TestCase):
 
     def test_prefs_store_real_ids(self):
         tok = self.login("Избранов Иван")
-        pid = server.APP.bank.pid("b:6")
+        pid = self.pupil_code(tok, "b:6")
         self.req("POST", "/api/progress", {"prefs": {"fav": [pid], "notes": {pid: "заметка"}}}, tok)
         raw = server.APP.db.q("SELECT prefs FROM students WHERE name='Избранов Иван'", one=True)["prefs"]
         self.assertIn('"b:6"', raw)                        # если банк пересоберут, коды не потеряются
@@ -2779,10 +2795,10 @@ class ServerTest(unittest.TestCase):
     def test_task_texts_load_by_number_and_need_login(self):
         self.assertEqual(self.req("GET", "/api/html?n=5")[0], 401)
         tok = self.login("Номеров Нил")
-        pid = server.APP.bank.pid("b:5")
+        pid = self.pupil_code(tok, "b:5")
         st, d = self.req("GET", "/api/html?n=5", token=tok)
         self.assertEqual((st, d["html"][pid]), (200, "<p>Пять</p>"))
-        self.assertNotIn(server.APP.bank.pid("b:27"), d["html"])          # только задания этого номера
+        self.assertNotIn(self.pupil_code(tok, "b:27"), d["html"])          # только задания этого номера
         st, d = self.req("GET", "/api/html?ids=" + pid + ",nope", token=tok)
         self.assertEqual(d["html"], {pid: "<p>Пять</p>"})
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -2806,40 +2822,40 @@ class ServerTest(unittest.TestCase):
     # ------------------------------------------------------------ попытки
     def test_attempts_counted_on_server(self):
         tok = self.login("Попытков Пётр")
-        self.req("POST", "/api/open", {"task": "b:5"}, tok)
-        st, d = self.check(tok, "b:5", answer="1")
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:5")}, tok)
+        st, d = self.check(tok, self.pupil_code(tok, "b:5"), answer="1")
         self.assertEqual((d["correct"], d["final"]), (False, False))
         self.assertNotIn("answer", d)
-        st, d = self.check(tok, "b:5", answer="2")      # вторая неверная — итог, ответ показан
+        st, d = self.check(tok, self.pupil_code(tok, "b:5"), answer="2")      # вторая неверная — итог, ответ показан
         self.assertTrue(d["final"])
         self.assertEqual(d["answer"], "12")
-        st, d = self.check(tok, "b:5", answer="12")     # подобрать ответ дальше нельзя
+        st, d = self.check(tok, self.pupil_code(tok, "b:5"), answer="12")     # подобрать ответ дальше нельзя
         self.assertFalse(d["correct"])
 
     def test_second_try_and_solution(self):
         tok = self.login("Второй Попыткин")
-        self.req("POST", "/api/open", {"task": "b:5"}, tok)
-        self.check(tok, "b:5", answer="5")
-        st, d = self.check(tok, "b:5", answer="12")
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:5")}, tok)
+        self.check(tok, self.pupil_code(tok, "b:5"), answer="5")
+        st, d = self.check(tok, self.pupil_code(tok, "b:5"), answer="12")
         self.assertEqual((d["correct"], d["score"]), (True, 0.5))
         self.assertIn("решение", d["sol"])
 
     def test_reopen_after_wrong_keeps_tries(self):
         # ушёл к другому заданию подборки или перезагрузил — попытка не сгорает, но и новых не появляется
         tok = self.login("Хитров Хитрец")
-        self.req("POST", "/api/open", {"task": "b:6"}, tok)
-        self.check(tok, "b:6", answer="1")
-        st, d = self.req("POST", "/api/open", {"task": "b:6"}, tok)
-        self.assertEqual(d["tries"], {server.APP.bank.pid("b:6"): 1})
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:6")}, tok)
+        self.check(tok, self.pupil_code(tok, "b:6"), answer="1")
+        st, d = self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:6")}, tok)
+        self.assertEqual(d["tries"], {self.pupil_code(tok, "b:6"): 1})
         self.assertIsNone(server.APP.db.q("""SELECT 1 FROM attempts a JOIN students s ON s.id=a.student_id
                                              WHERE a.task_id='b:6' AND s.name='Хитров Хитрец'""", one=True))
-        st, d = self.check(tok, "b:6", answer="7")            # верно со второй попытки — половина
+        st, d = self.check(tok, self.pupil_code(tok, "b:6"), answer="7")            # верно со второй попытки — половина
         self.assertEqual((d["correct"], d["score"]), (True, 0.5))
 
     def test_skip_without_answer_is_free(self):
         tok = self.login("Пропусков Павел")
-        self.req("POST", "/api/open", {"task": "b:6"}, tok)
-        st, d = self.check(tok, "b:6", abandoned=True)
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:6")}, tok)
+        st, d = self.check(tok, self.pupil_code(tok, "b:6"), abandoned=True)
         self.assertTrue(d.get("skipped"))
         n = server.APP.db.q("SELECT COUNT(*) c FROM attempts a JOIN students s ON s.id=a.student_id "
                             "WHERE s.name='Пропусков Павел'", one=True)["c"]
@@ -2849,22 +2865,22 @@ class ServerTest(unittest.TestCase):
     def test_think_time_hides_answer(self):
         server.THINK_SEC_DEFAULT = 60
         tok = self.login("Торопыгин Тимур")
-        self.req("POST", "/api/open", {"task": "b:5"}, tok)
-        st, d = self.check(tok, "b:5", gave_up=True)
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:5")}, tok)
+        st, d = self.check(tok, self.pupil_code(tok, "b:5"), gave_up=True)
         self.assertNotIn("answer", d)
         self.assertEqual(d["hidden"]["why"], "think")
-        st, d = self.req("POST", "/api/reveal", {"task": "b:5"}, tok)
+        st, d = self.req("POST", "/api/reveal", {"task": self.pupil_code(tok, "b:5")}, tok)
         self.assertIn("hidden", d)
         server.OPENED.get(server.APP.db.q("SELECT id FROM students WHERE name='Торопыгин Тимур'", one=True)["id"],
                           "b:5")["ts"] -= 61                   # прошла минута
-        st, d = self.req("POST", "/api/reveal", {"task": "b:5"}, tok)
+        st, d = self.req("POST", "/api/reveal", {"task": self.pupil_code(tok, "b:5")}, tok)
         self.assertEqual(d["answer"], "12")
 
     def test_reveal_limit_per_hour(self):
         tok = self.login("Выкачкин Вадим")
         got = 0
         for i in range(server.REVEAL_PER_HOUR + 3):
-            tid = ("b:5", "b:6")[i % 2]
+            tid = self.pupil_code(tok, ("b:5", "b:6")[i % 2])
             self.req("POST", "/api/open", {"task": tid}, tok)
             st, d = self.check(tok, tid, gave_up=True)
             if "answer" in d:
@@ -2884,27 +2900,27 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(server.answer_credit(17, "10 20", "10 21"), 0.0)   # №17 — только целиком
         self.assertEqual(server.answer_credit(26, "1 2 3 4", "1 2 9 9"), 0.5)
         tok = self.login("Половинкин Олег")
-        self.req("POST", "/api/open", {"task": "b:27"}, tok)
-        st, d = self.check(tok, "b:27", answer="10 99")
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:27")}, tok)
+        st, d = self.check(tok, self.pupil_code(tok, "b:27"), answer="10 99")
         self.assertTrue(d["half"])
 
     # ------------------------------------------------------------ история
     def test_history_rebuilds_progress(self):
         tok = self.login("Историков Илья")
-        self.req("POST", "/api/open", {"task": "b:g"}, tok)
-        self.check(tok, "b:g19", answer="3", rk="19|")
+        self.req("POST", "/api/open", {"task": self.pupil_code(tok, "b:g")}, tok)
+        self.check(tok, self.pupil_code(tok, "b:g19"), answer="3", rk="19|")
         st, d = self.req("GET", "/api/history", token=tok)
         self.assertEqual(st, 200)
         row = d["h"][-1]
-        pid = server.APP.bank.pid
+        pid = lambda real: self.pupil_code(tok, real)
         self.assertEqual((row[0], row[2], row[5], row[7]), (pid("b:g19"), 1.0, "19|", pid("b:g")))
 
     def test_prefs_and_forecast(self):
         tok = self.login("Настроек Нил")
-        st, d = self.req("POST", "/api/progress", {"forecast": 55, "prefs": {"fav": ["b:5"], "goal": 15}}, tok)
+        st, d = self.req("POST", "/api/progress", {"forecast": 55, "prefs": {"fav": [self.pupil_code(tok, "b:5")], "goal": 15}}, tok)
         self.assertEqual(st, 200)
         st, d = self.req("GET", "/api/me", token=tok)
-        self.assertEqual(d["prefs"]["fav"], [server.APP.bank.pid("b:5")])
+        self.assertEqual(d["prefs"]["fav"], [self.pupil_code(tok, "b:5")])
         self.assertEqual(d["fc"][-1]["s"], 55)
         self.assertIn("think", d["rules"])
 
@@ -2913,8 +2929,8 @@ class ServerTest(unittest.TestCase):
         tok = self.login("Экзаменов Эдуард")
         st, e = self.req("POST", "/api/exam/start", {}, tok)
         self.assertEqual(st, 200)
-        answers = [{"task": "b:5", "answer": "12"}, {"task": "b:6", "answer": ""},
-                   {"task": "b:27", "answer": "10 21"}, {"task": "b:5", "answer": "12"}]   # дубль не считается
+        answers = [{"task": self.pupil_code(tok, "b:5"), "answer": "12"}, {"task": self.pupil_code(tok, "b:6"), "answer": ""},
+                   {"task": self.pupil_code(tok, "b:27"), "answer": "10 21"}, {"task": self.pupil_code(tok, "b:5"), "answer": "12"}]   # дубль не считается
         st, r = self.req("POST", "/api/exam/finish", {"exam_id": e["exam_id"], "answers": answers}, tok)
         self.assertEqual(st, 200, r)
         self.assertEqual(r["primary"], 2)                 # 1 за №5 + 1 из 2 за №27
@@ -2937,7 +2953,7 @@ class ServerTest(unittest.TestCase):
         since = time.time() - 1
         st, e = self.req("POST", "/api/exam/start", {}, tok)
         self.req("POST", "/api/exam/finish", {"exam_id": e["exam_id"], "answers": [
-            {"task": server.APP.bank.pid("b:5"), "answer": "12"}, {"task": server.APP.bank.pid("b:6"), "answer": "1"}]}, tok)
+            {"task": self.pupil_code(tok, "b:5"), "answer": "12"}, {"task": self.pupil_code(tok, "b:6"), "answer": "1"}]}, tok)
         d = self.admin("GET", f"/api/admin/student?id={sid}")[1]
         x = d["exams"][0]
         self.assertEqual((x["id"], x["full"], x["primary_score"]), (e["exam_id"], 1, 1))
@@ -2966,11 +2982,11 @@ class ServerTest(unittest.TestCase):
         tok = self.login("Вариантов Виктор")
         st, e = self.req("POST", "/api/exam/start", {}, tok)
         self.req("POST", "/api/exam/finish", {"exam_id": e["exam_id"], "answers": [
-            {"task": server.APP.bank.pid("b:5"), "answer": "12"}, {"task": server.APP.bank.pid("b:6"), "answer": "1"}]}, tok)
+            {"task": self.pupil_code(tok, "b:5"), "answer": "12"}, {"task": self.pupil_code(tok, "b:6"), "answer": "1"}]}, tok)
         lst = self.req("GET", "/api/exams", token=tok)[1]["exams"]
         self.assertEqual((len(lst), lst[0]["id"], lst[0]["primary"], lst[0]["full"]), (1, e["exam_id"], 1, 1))
         v = self.req("GET", f"/api/exam/view?id={e['exam_id']}", token=tok)[1]
-        mine = {server.APP.bank.real(x["task"]): x["mine"] for x in v["results"]}
+        mine = {self.real_for_token(tok, x["task"]): x["mine"] for x in v["results"]}
         self.assertEqual((mine["b:5"], mine["b:6"]), ("12", "1"))
         self.assertTrue(all("answer" not in x for x in v["results"]))         # меньше 20 минут — правильные скрыты
         other = self.login("Чужаков Чен")
@@ -2983,21 +2999,21 @@ class ServerTest(unittest.TestCase):
         self.admin("POST", "/api/admin/class/members", {"class_id": cid, "students": [me]})
         self.admin("POST", "/api/admin/assignment/save", {"class_id": cid, "title": "Сам", "kind": "self", "tasks": ["b:5"]})
         st, e = self.req("POST", "/api/exam/start", {}, tok)
-        issued = {server.APP.bank.real(x["id"]) for x in e["items"]}
+        issued = {self.real_for_token(tok, x["id"]) for x in e["items"]}
         self.assertNotIn("b:5", issued)                        # задание идущей самостоятельной в вариант не попадёт
         self.assertIn("b:6", issued)
         server.APP.db.x("UPDATE exams SET started=? WHERE id=?", (time.time() - 3600, e["exam_id"]))   # «сидел» час
         st, r = self.req("POST", "/api/exam/finish", {"exam_id": e["exam_id"], "answers": [
-            {"task": server.APP.bank.pid("b:5"), "answer": "1"}, {"task": server.APP.bank.pid("b:6"), "answer": "1"}]}, tok)
+            {"task": self.pupil_code(tok, "b:5"), "answer": "1"}, {"task": self.pupil_code(tok, "b:6"), "answer": "1"}]}, tok)
         self.assertTrue(r["shown"])
-        got = {server.APP.bank.real(x["task"]): x.get("answer") for x in r["results"]}
+        got = {self.real_for_token(tok, x["task"]): x.get("answer") for x in r["results"]}
         self.assertNotIn("b:5", got)                           # подставленное задание — ни балла, ни ответа
         self.assertEqual(got["b:6"], "7")
         self.admin("POST", "/api/admin/class/delete", {"id": cid})
 
     def test_check_bruteforce_limited(self):
         tok = self.login("Переборов Пётр")
-        pid = server.APP.bank.pid("b:6")
+        pid = self.pupil_code(tok, "b:6")
         codes = []
         for guess in range(1, 12):
             if guess % 2:
@@ -3544,7 +3560,7 @@ class ServerTest(unittest.TestCase):
         att("h:24a", 24, 12)                   # то же задание потом вдумчиво — засчитано
         self.assertEqual(server.game_summary(db, sid)["task_coins"], math.floor(2 * server.TASK_BTC[24] + server.TASK_BTC[25]))
         # ответ сразу после открытия — в ответе сервера «быстро» и сколько минут нужно
-        pid27 = server.APP.bank.pid("b:27")
+        pid27 = self.pupil_code(tok, "b:27")
         self.req("POST", "/api/open", {"task": pid27}, tok)
         st, r = self.check(tok, pid27, answer="10 20", spent_ms=120000)          # 2 минуты на №27
         self.assertEqual((st, r["correct"], r["fast"], r["fast_min"]), (200, True, True, 25))
@@ -4098,7 +4114,7 @@ class ServerTest(unittest.TestCase):
     def test_step_hints(self):
         db = server.APP.db
         tok = self.login("Подсказкин Пётр")
-        p5 = server.APP.bank.pid("b:5")
+        p5 = self.pupil_code(tok, "b:5")
         self.req("POST", "/api/open", {"task": p5}, tok)
         self.assertEqual(self.req("POST", "/api/hint", {"task": p5}, tok)[0], 403)        # учитель не включил
         self.assertEqual(self.admin("POST", "/api/admin/hints", {"on": True})[1]["on"], True)

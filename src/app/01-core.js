@@ -346,6 +346,8 @@
   async function loginRequest(body, token) {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers['X-Token'] = token;
+    if (window.EGE_BANK?.owner && !readJSON('egeshka.taskCodes.' + window.EGE_BANK.owner))
+      headers['X-Task-Code-Migration'] = '1';
     if (isTemp()) headers['X-Temp'] = '1';
     const r = await fetch('api/' + (body ? 'login' : 'me'), {
       method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin',

@@ -59,7 +59,7 @@ class LearningAttemptBoundaryTest(unittest.TestCase):
                              ('Проверка попыток', server.main_teacher()['id'], time.time()))
         self.db.x('UPDATE students SET class_id=? WHERE id=?', (self.cid, self.sid))
         server.APP.bank.ensure()
-        self.task = server.APP.bank.pid('b:5')
+        self.task = fixtures.ServerTest.pupil_code(self.token, 'b:5')
 
     def work(self, personal=False):
         return self.db.x('''INSERT INTO assignments(class_id,title,tasks,created,kind,strict,student_id)

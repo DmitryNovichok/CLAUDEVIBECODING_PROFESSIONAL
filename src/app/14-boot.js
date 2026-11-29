@@ -433,7 +433,7 @@
         if (!student) { try { sessionStorage.setItem(TEMP_KEY, '1'); } catch (e) { /* нет доступа */ } }
         try {
           const me = await api('me');
-          applyMe(me);
+          if (applyMe(me) === false) return;
           await askConsent();                          // новая редакция документов — подтвердить перед занятиями
           mustSetPw = me.has_password === false && !me.teacher;   // учитель входит из панели — пароль ученика ему не нужен      // вошёл раньше, когда пароля ещё не было
           await loadHistory();
@@ -454,7 +454,7 @@
       if (!ok) {
         ui.currentId = null;
         if (await maybeWelcome()) return;
-        await askName();
+        if (await askName() === false) return;
       }
       window.addEventListener('pagehide', () => { if (examShown) saveExamInputs(); abandonCurrent(true); flushSync(true); });
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSync(true); });

@@ -38,7 +38,7 @@ class TaskHTTPBoundaryTest(unittest.TestCase):
         self.assertEqual(self.request('/api/open')[0], 200)
 
     def request(self, path, **data):
-        return self.client.req('POST', path, dict(task='b:5', **data), self.token)
+        return self.client.req('POST', path, dict(task=self.client.pupil_code(self.token, 'b:5'), **data), self.token)
 
     def attempt_count(self):
         return self.db.q('SELECT COUNT(*) n FROM attempts WHERE student_id=? AND task_id=?', self.key, one=True)['n']
@@ -95,7 +95,7 @@ class TaskHTTPBoundaryTest(unittest.TestCase):
         wrong = self.request('/api/check', assignment=b, answer='11')[1]
         self.assertFalse(wrong['correct'])
         self.assertFalse(wrong['final'])
-        self.assertEqual(self.request('/api/open', assignment=b)[1]['tries'], {server.APP.bank.pid('b:5'): 1})
+        self.assertEqual(self.request('/api/open', assignment=b)[1]['tries'], {fixtures.ServerTest.pupil_code(self.token, 'b:5'): 1})
         second = self.request('/api/check', assignment=b, answer='12', spent_ms=180000)[1]
         self.assertTrue(second['correct'])
         self.assertTrue(second['nocount'])
@@ -109,7 +109,7 @@ class TaskHTTPBoundaryTest(unittest.TestCase):
     def test_group_parts_share_the_assignment_and_old_tabs_cannot_grade_a_reused_id(self):
         (aid,) = self.assign('Игра', task='b:g')
         def act(action, task, **data):
-            return self.client.req('POST', '/api/' + action, dict(task=task, assignment=aid, **data), self.token)
+            return self.client.req('POST', '/api/' + action, dict(task=self.client.pupil_code(self.token, task), assignment=aid, **data), self.token)
         self.assertEqual(act('open', 'b:g')[0], 200)
         self.assertEqual(act('check', 'b:5', answer='12')[0], 404)
         self.assertTrue(act('check', 'b:g19', answer='3')[1]['correct'])

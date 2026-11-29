@@ -241,7 +241,7 @@ class TeacherWorkBoundaryTest(TeacherWorkFixture, unittest.TestCase):
 
     def test_forced_finish_rolls_back_grade_and_attempt_then_retry_is_visible_in_journal(self):
         token = server.session_new(self.db, self.sid, '127.0.0.1', 'Synthetic boundary fixture', False)
-        for path, data in (('start', {}), ('answer', {'task': server.APP.bank.pid('b:5'), 'answer': '12'})):
+        for path, data in (('start', {}), ('answer', {'task': fixtures.ServerTest.pupil_code(token, 'b:5'), 'answer': '12'})):
             status, result = self.client.req('POST', '/api/asg/' + path, {'id': self.aid, **data}, token)
             self.assertEqual(status, 200, result)
         before = dict(self.db.q('SELECT * FROM asg_runs WHERE asg_id=? AND student_id=?', (self.aid, self.sid), one=True))

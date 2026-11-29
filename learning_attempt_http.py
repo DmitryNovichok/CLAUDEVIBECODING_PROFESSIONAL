@@ -135,7 +135,8 @@ class LearningAttemptHTTPHandlers:
             e = db.q("SELECT * FROM exams WHERE id=? AND student_id=? AND finished IS NOT NULL", (str(qs.get("id") or ""), s["id"]), one=True)
             if not e:
                 return self.err(404, "Вариант не найден")
-            r = json.loads(e["result"] or "{}")
+            svc.bank.ensure()
+            r = self.pupil_exam_result(svc.bank, json.loads(e["result"] or "{}"))
             mine = {}
             for a in db.q("SELECT task_id, answers FROM attempts WHERE student_id=? AND exam=?", (s["id"], e["id"])):
                 try:
@@ -318,6 +319,14 @@ class LearningAttemptHTTPHandlers:
             return self.send_json(dict(svc.asg_run_public(db, a, s["id"], real), game=svc.game_summary(db, s["id"])))
         return self.err(404, "нет такого метода")
 
+    @staticmethod
+    def pupil_exam_result(bank, result):
+        for item in result.get("results", []):
+            real = bank.stored_real(item.get("task"))
+            if real:
+                item["task"] = bank.pid(real)
+        return result
+
     def api_exam_finish(self, s, data):
         svc = self.learning_attempt_services()
         db = svc.db
@@ -325,7 +334,7 @@ class LearningAttemptHTTPHandlers:
         if not e:
             return self.err(404, "Вариант не найден — начните новый")
         if e["finished"]:
-            return self.send_json(json.loads(e["result"] or "{}"))
+            return self.send_json(self.pupil_exam_result(svc.bank, json.loads(e["result"] or "{}")))
         now = time.time()
         elapsed = max(0, now - e["started"])
         # Exams already running during the upgrade keep their old submission protocol once.
@@ -333,7 +342,17 @@ class LearningAttemptHTTPHandlers:
         expired = bool(e["save_protocol"]) and elapsed > svc.exam_limit_sec
         show = spent >= svc.exam_min_sec_for_answers
         items = json.loads(e["saved_answers"] or "[]") if expired else svc.exam_input(data)
-        issued = set(json.loads(e["tasks"])) if e["tasks"] else None    # задания, выданные сервером при старте
+        issued = set(json.loads(e["tasks"])) if e["tasks"] else None
+        # A tab open during rollout can submit the original references only for that
+        # pupil's own previously issued exam, including the server's saved answers.
+        if issued and e["started"] < float(db.setting("pupil_task_codes_v1") or 0):
+            allowed = set(svc.asg_items(issued))
+            for item in items:
+                old = item.get("task")
+                if isinstance(old, str) and old.startswith("t"):
+                    real = svc.bank.stored_real(old)
+                    if real in allowed:
+                        item["task"] = svc.bank.pid(real)
         present = {svc.bank.real(it.get("task")) for it in items}
         for tid in svc.asg_items(json.loads(e["tasks"] or "[]")):
             if tid not in present:
@@ -363,7 +382,7 @@ class LearningAttemptHTTPHandlers:
             if not blank:                     # нетронутое задание варианта — не ошибка: в журнал и статистику не идёт
                 self.log_attempt(s, t, [ans], 1.0 if credit == 1.0 else 0.0, reason="exam",
                                  part=credit, revealed=int(show), exam=e["id"], ai=credit < 1.0 and svc.trap_hit(db, s, t, ans))
-            r = {"task": svc.bank.pid(tid), "n": n, "points": pts, "max": svc.ege_points(n), "part": credit, "blank": blank, "mine": ans}
+            r = {"task": svc.bank.stored_pid(tid), "n": n, "points": pts, "max": svc.ege_points(n), "part": credit, "blank": blank, "mine": ans}
             if show and not blank:
                 r["answer"] = t.get("ans", "")
             results.append(r)
@@ -373,4 +392,4 @@ class LearningAttemptHTTPHandlers:
         db.x("UPDATE exams SET finished=?, items=?, primary_score=?, test_score=?, result=? WHERE id=?",
              (e["started"] + spent, len(results), primary, test, json.dumps(out, ensure_ascii=False), e["id"]))
         svc.live_teacher(s)
-        return self.send_json(dict(out, game=svc.game_summary(db, s["id"])))
+        return self.send_json(dict(self.pupil_exam_result(svc.bank, out), game=svc.game_summary(db, s["id"])))
