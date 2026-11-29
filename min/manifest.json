@@ -9,8 +9,8 @@
       "source": "016eec5301b0171a4ab3e146b18dc5ccc86f28574bbd44848440688bbe443ef1"
     },
     "admin.js": {
-      "min": "a39d49d4a759a25495b5e3190a77e958e4a9a1e3af4ee8089cbc47259af20cf5",
-      "source": "d6ccc7fdf645f5032e6b3a1a7f88696111fe0e72c15a08c3889923aaba25436b"
+      "min": "99b2899fb468cfbdaa2d3129deaeccc5b98aa5c5c1c2300ef65c9f6f02099191",
+      "source": "b09d395a931710b57633aff9ebcd343ba52385c9ad2a91b309a903a635ab47a9"
     },
     "app-exams.js": {
       "min": "e0c018dbd118486f13e4f966949aeb07d28f9479ea702d82e8be212d21377d1c",
@@ -21,12 +21,12 @@
       "source": "25b539923c778d36fb6d3dd57f13f905bb48f03ef677ff2ff13458db425b3864"
     },
     "app.js": {
-      "min": "72be540c478f057d3572749dff8343adc85ee1821ffc0c76f4499011ddbd6101",
-      "source": "6296e7e78818e507c4334ce3867a7bf00a63b2739832391bb69ff6238f391a97"
+      "min": "28d7f5085cadeef28f8a30d1fa24bea6e97102a23ae9eb4a432fa1d3f57c6018",
+      "source": "2ca286de8f6c836283d7b6b448948560e0b5fa80b9d43f66002c978050bbfd79"
     },
     "changelog-loader.js": {
-      "min": "449a0ac67b0852af8a7089f753bb72ffa29163528f9a15b1b1ed19231f73e929",
-      "source": "3bc4951839f21adc509a6e038cc81b0bc363440ead4cfef86c3fffb7b8f77182"
+      "min": "593724a10c78f85cd611d64ffb15c36c20565a6385730a7abc03e99f7b58bd5e",
+      "source": "ecf14d60635db06e10eecdafcd0c48d3fcb2b1e0d6b3123378b51f0b94e417ee"
     },
     "help.css": {
       "min": "a089bb38cfe74322f9b42251f2af07bb01bc4d0211bc647b215d781872853bbe",
@@ -61,8 +61,8 @@
       "source": "ca75a0cf9eea2aa34b8931c8cae23376ee37b01fc2367b85c370373fe19e786a"
     },
     "style.css": {
-      "min": "b11b4d19832551124f27292260b9fcc94ae8a40dfa5803e6b36dc30345c68f6a",
-      "source": "5c9b6f93919e25f9f110b8c96b594d13ddbb1bc963d1706d7348b55c84e197b0"
+      "min": "1777cc30c6a8bd23622b00e9f049a0e50af065439c72b4c631919c14c40a9202",
+      "source": "f4ec95b2e3fb5fde38187d506465f6ef8c646534990322fe25e851c2bc851167"
     },
     "teacher-gate.css": {
       "min": "4c8ea8a0e559b4c2371a452d12565b0d792847de0d9a0f76801888a25aca3143",

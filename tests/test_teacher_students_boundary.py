@@ -84,6 +84,34 @@ class TeacherStudentsHTTPTest(unittest.TestCase):
     def call(self, method, path, data=None, *, cookie=True):
         return self.client.creq(method, '/api/admin/' + path, data, cookie=self.cookie if cookie else None)
 
+    def test_yesterdays_leader_keeps_prize_when_excluded_before_rollover_worker(self):
+        midnight = server.ranking_rules.period_bounds('day', time.time())[0]
+        yesterday = server.ranking_rules.period_key('day', midnight - 1)
+        self.db.setting('ranking_prize_day', yesterday)
+        self.db.setting('league_week', server.ranking_rules.period_key('week', midnight - 1))
+        for sid, xp in ((self.sid, 100), (self.peer, 50)):
+            self.db.x('UPDATE students SET created=? WHERE id=?', (midnight - 300, sid))
+            self.db.x("""INSERT INTO xp_adjust(student_id,ts,delta,reason)
+                         VALUES(?,?,?,'dwin:test')""", (sid, midnight - 60, xp))
+
+        # The first request after midnight tries to exclude the leader, but the change itself rolls back.
+        self.db.x(f"""CREATE TRIGGER reject_exclusion BEFORE UPDATE OF no_rank ON students
+                      WHEN OLD.id={self.sid} BEGIN SELECT RAISE(ABORT,'simulated roster failure'); END""")
+        try:
+            with mock.patch.object(server.Handler, 'log_error_safe'):
+                self.assertEqual(self.call('POST', 'student/norank', {'id': self.sid, 'on': True})[0], 500)
+        finally:
+            self.db.x('DROP TRIGGER reject_exclusion')
+        self.assertFalse(self.row(self.sid)['no_rank'])
+        def podium():
+            return [tuple(r) for r in self.db.q("""SELECT student_id,amount FROM ranking_prizes
+                WHERE kind='day' AND period=? AND teacher_id=? ORDER BY place""", (yesterday, self.tid))]
+        self.assertEqual(podium(), [(self.sid, 1000), (self.peer, 500)])
+        self.assertEqual(self.call('POST', 'student/norank', {'id': self.sid, 'on': True})[0], 200)
+        self.assertTrue(self.row(self.sid)['no_rank'])
+        server.ranking_settle(self.db)
+        self.assertEqual(podium(), [(self.sid, 1000), (self.peer, 500)])
+
     def test_shared_school_ip_never_exposes_another_teachers_pupil(self):
         teacher_pupil = self.pupil('Аккаунтучителя', self.tid, self.cid)
         self.db.x('UPDATE students SET is_teacher=1 WHERE id=?', (teacher_pupil,))

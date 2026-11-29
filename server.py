@@ -66,6 +66,7 @@ from learning_progress_http import LearningProgressHTTPHandlers, LearningProgres
 from learning_attempt_http import LearningAttemptHTTPHandlers, LearningAttemptServices, LEARNING_ATTEMPT_PATHS
 from task_http import TaskHTTPHandlers, TaskHTTPServices, TASK_ACTION_PATHS
 import api_access
+import ranking_rules
 from bank_http import BankHTTPHandlers, BankHTTPServices
 from learning import clean_ans, tokens, alternatives, shape_of, ege_points, answer_credit, _credit
 from learning_access import lab_access, ard_access, im_access
@@ -82,6 +83,7 @@ from learning_content import course_guide, course_coverage
 from learning_catalog import ARDUINO_TOTALS, ARDUINO_TRACKS, LAB_MODELS, python_metadata
 from teacher_journey import teacher_journey, activation_stats
 import learning_quality
+import ranking_prizes
 from private_config import read_private, private_rewards, require_private
 import hints as hints_mod
 PRIVATE_CONFIG = read_private()
@@ -2460,6 +2462,7 @@ class DB(Transactional):
             c.execute("DELETE FROM attempts WHERE reason='exam' AND answers='[]'")
             buglab_grading.migrate(c)
             learning_quality.migrate(c)
+            ranking_prizes.migrate(c, time.time())
             c.commit()
 
     def q(self, sql, args=(), one=False):
@@ -2494,7 +2497,7 @@ def merge_student_economy(db, sid, target):
     # Settle holds first so merging identities cannot leave a bid against the owner's own lot.
     close_student_auctions(db, sid)
     close_student_auctions(db, target)
-    for table, columns in (("coins", ("student_id",)), ("gifts", ("student_id", "from_sid", "market_from", "first_sid")),
+    for table, columns in (("coins", ("student_id",)), ("ranking_prizes", ("student_id",)), ("gifts", ("student_id", "from_sid", "market_from", "first_sid")),
                            ("bids", ("sid",)), ("market_deals", ("seller", "buyer")), ("bank", ("student_id",)),
                            ("gift_log", ("sid",))):
         for column in columns:
@@ -2511,6 +2514,8 @@ def delete_student(db, sid):
         members = json.loads(row["students"] or "[]")
         if sid in members:
             db.x("UPDATE together SET students=? WHERE id=?", (json.dumps([x for x in members if x != sid]), row["id"]))
+    # Keep paid places settled after the pupil and their personal data have gone.
+    db.x("UPDATE ranking_prizes SET student_id=NULL WHERE student_id=?", (sid,))
     close_student_auctions(db, sid)
     db.x("DELETE FROM gift_receipts WHERE student_id=?", (sid,))
     db.x("UPDATE gifts SET sold=? WHERE student_id=? AND sold IS NULL", (time.time(), sid))
@@ -4297,9 +4302,18 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             account_write = method == "POST" and path in ACCOUNT_WRITE_PATHS
             if account_write:
                 self._account_delay = 0
-            student_write = method == "POST" and (path in LEARNING_PROGRESS_WRITES or
-                                                   path in ("/api/im/unlock", "/api/admin/student/rename"))
-            if path != "/api/lab/bugs/verify" and (financial_path(path) or account_write or student_write):
+            student_write = method == "POST" and (path in LEARNING_PROGRESS_WRITES or path == "/api/im/unlock")
+            # A transfer, exclusion, rename or correction of old XP must not change yesterday's podium.
+            ranking_write = method == "POST" and (
+                path in ("/api/admin/student/teacher", "/api/admin/student/norank", "/api/admin/student/rename",
+                         "/api/admin/student/delete", "/api/admin/class/members", "/api/admin/teacher/delete",
+                         "/api/admin/student/void-undo", "/api/admin/duel/cancel", "/api/admin/student/fire",
+                         "/api/admin/assignment/delete", "/api/admin/class/delete", "/api/admin/batch/delete",
+                         "/api/admin/batch/kind", "/api/teacher/signup")
+                or (path == "/api/admin/student/void" and not data.get("preview"))
+                or (path == "/api/account" and data.get("code"))
+                or (path == "/api/admin/assignment/save" and data.get("id")))
+            if path != "/api/lab/bugs/verify" and (financial_path(path) or account_write or student_write or ranking_write):
                 # Slow failed authentication only after releasing the shared database lock.
                 self._audit_failures = []
                 self._new_learning_grant_sid = None
@@ -4313,8 +4327,8 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     if account_write:
                         time.sleep(self._account_delay)
                 try:
-                    return atomic_response(self, APP.db, dispatch,
-                                           before_send=after_transaction)
+                    return atomic_response(self, APP.db, dispatch, before_send=after_transaction,
+                                           before_transaction=ranking_settle if ranking_write else None)
                 finally:
                     # Exceptions also roll back application state, but must retain denials.
                     self.flush_failed_audit()
@@ -5002,7 +5016,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             if not s:
                 return self.err(401, "нужно войти")
             if method == "POST" and "claim_week" in data:
-                week = week_key()
+                week = ranking_rules.period_key("week", time.time())
                 if data["claim_week"] != week:
                     return self.send_json({"show": False})
                 with db.transaction():
@@ -5011,22 +5025,26 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 return self.send_json({"show": bool(claimed) and not data.get("already_seen")})
             league_rollover(db)
             class_rollover(db)
+            board_time = time.time()
+            periods = {key: ranking_rules.period_bounds(key, board_time) for key in ranking_rules.PERIOD_PRIZES}
+            def current_board(hit):
+                return hit and hit[0] >= periods["day"][0]
             tid = teacher_of(s)["id"]
             # список учеников учителя собираем не чаще раза в LB_TTL секунд (рейтинг перезапрашивают после каждого ответа),
             # а свою строку ученик всегда видит свежей
             with _GS_LOCK:
                 hit = _LB_PEOPLE.get(tid)
-            if hit and time.time() - hit[0] < LB_TTL:
+            if current_board(hit) and time.time() - hit[0] < LB_TTL:
                 base = hit[1]
-            elif hit and not _LB_BUILD.acquire(blocking=False):
+            elif current_board(hit) and not _LB_BUILD.acquire(blocking=False):
                 base = hit[1]                   # список уже пересобирает другой запрос — пока отдаём прежний
             else:
-                if not hit:
+                if not current_board(hit):
                     _LB_BUILD.acquire()         # первый раз — ждём, пока соберёт кто-то один (при hit замок уже взят выше)
                 try:
                     with _GS_LOCK:
                         hit2 = _LB_PEOPLE.get(tid)
-                    if hit2 and time.time() - hit2[0] < LB_TTL:
+                    if current_board(hit2) and time.time() - hit2[0] < LB_TTL:
                         base = hit2[1]
                     else:
                         mates = rank_students(db, tid)
@@ -5034,7 +5052,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                         crowns = crown_counts(db, [m["id"] for m in mates])
                         base = [lb_person(db, m, crown, crowns) for m in mates]
                         with _GS_LOCK:
-                            _LB_PEOPLE[tid] = (time.time(), base)
+                            _LB_PEOPLE[tid] = (board_time, base)
                 finally:
                     _LB_BUILD.release()
             ids = [p["sid"] for p in base if p["sid"] != s["id"]] + [s["id"]]
@@ -5042,12 +5060,17 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             spectator = bool(s["is_teacher"] or s["no_rank"])   # учитель (и убранный из рейтингов) смотрит, но не участвует
             my_row = dict(mine, me=True)
             people = [dict(p, me=False) for p in base if p["sid"] != s["id"]] + ([] if spectator else [my_row])
-            # место — по очкам за период: (XP + заработанные ₿) / 2 × доля заданий без ошибок (огонёк — по дням подряд)
-            score = lambda p, key: p["rank"][key]["score"] if key in p.get("rank", {}) else p[key]
-            order = lambda key: (lambda p: (-score(p, key), -p[key], p["name"]))
+            def value(p, key):
+                if key == "fire":
+                    return p[key]
+                rk = p["rank"][key]
+                return ranking_rules.rank_value(key, rk["score"], rk["xp"])
+
+            def order(key):
+                return lambda p: ranking_rules.rank_order(value(p, key), p[key], p["name"], p["sid"])
 
             def stat(p, key, place):
-                r = {"place": place, "value": score(p, key)}
+                r = {"place": place, "value": value(p, key)}
                 if key in p.get("rank", {}):
                     rk = p["rank"][key]
                     r.update(xp=rk["xp"], btc=rk["btc"], acc=rk["acc"], tasks=rk["tasks"], err=rk["err"])
@@ -5057,16 +5080,19 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                                              badges=p["badges"], gifts=p.get("gifts", []))
             boards = {}
             for key in ("day", "week", "month", "fire"):
-                ranked = sorted((p for p in people if p[key] > 0 or score(p, key) > 0), key=order(key))
+                ranked = sorted((p for p in people if value(p, key) > 0), key=order(key))
                 mine = next((stat(p, key, i + 1) for i, p in enumerate(ranked) if p["me"]), None)
                 boards[key] = {"top": [pub(p, key, i + 1) for i, p in enumerate(ranked[:10])], "me": mine, "total": len(ranked)}
-            # лига: все из моей лиги, по опыту с понедельника
+                if key in periods:
+                    boards[key].update(metric=ranking_rules.metric(key), prizes=ranking_rules.PERIOD_PRIZES[key], ends=periods[key][1])
+            # Лига: очки за календарную неделю по Москве.
             me = next((p for p in people if p["me"]), dict(my_row, league=0))
             lr = league_row(db, s["id"])
             members = sorted((p for p in people if p["league"] == me["league"]), key=order("wk"))
             n = len(members)
             result = None
-            if lr["result"] and lr["result_week"] and lr["week"] == week_key():
+            league_week = ranking_rules.period_key("week", board_time)
+            if lr["result"] and lr["result_week"] and lr["week"] == league_week:
                 result = {"result": lr["result"], "place": lr["result_place"], "from": lr["result_league"],
                           "week": lr["result_week"]}
             boards["league"] = {
@@ -5075,12 +5101,14 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 "me": next((stat(p, "wk", i + 1) for i, p in enumerate(members) if p["me"]), None),
                 "total": n, "up": LEAGUE_UP[me["league"]],
                 "down": LEAGUE_DOWN if me["league"] > 0 and n >= league_min_demote(me["league"]) else 0,
-                "ends": week_start() + 7 * 86400, "result": result, "week": week_key()}
+                "ends": periods["week"][1], "result": result, "week": league_week,
+                "metric": "score", "prizes": ranking_rules.LEAGUE_PRIZES[me["league"]]}
             # все лиги — посмотреть, кто в других и сколько опыта у лидеров (своя строка «me» — только в своей)
             others = []
             for i, (lname, licon) in enumerate(LEAGUES):
                 mem = sorted((p for p in people if p["league"] == i), key=order("wk"))
                 others.append({"idx": i, "name": lname, "icon": licon, "total": len(mem),
+                               "metric": "score", "prizes": ranking_rules.LEAGUE_PRIZES[i], "ends": periods["week"][1],
                                "top": [pub(p, "wk", k + 1) for k, p in enumerate(mem[:LEAGUE_SHOW])],
                                "up": LEAGUE_UP[i],
                                "down": LEAGUE_DOWN if i > 0 and len(mem) >= league_min_demote(i) else 0})
@@ -5096,7 +5124,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 ids = [p["sid"] for p in cm]
                 solved = db.q(f"SELECT COUNT(*) AS c FROM attempts WHERE score>0 AND ts>=? AND student_id IN ({','.join('?' * len(ids))})",
                               (wk0, *ids), one=True)["c"]
-                classes.append({"name": c["name"], "xp": sum(p["wk"] for p in cm), "members": len(cm), "solved": solved,
+                classes.append({"name": c["name"], "xp": sum(p["class_wk"] for p in cm), "members": len(cm), "solved": solved,
                                 "goal": c["goal_tasks"] or 0, "reward": c["goal_reward"] or "", "mine": c["id"] == s["class_id"]})
             classes.sort(key=lambda c: -c["xp"])
             for i, c in enumerate(classes[:len(CLASS_PRIZES)]):      # призы недели: сколько получит каждый, если так и останется
@@ -6176,7 +6204,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             studs = db.q(f"SELECT s.id, s.name, c.name AS cls FROM students s LEFT JOIN classes c ON c.id = s.class_id WHERE {where}", args)
             wallets = [dict(econ_wallet(db, r["id"]), id=r["id"], name=r["name"], cls=r["cls"]) for r in studs]
             keys = ("balance", "mined", "exam", "mcko", "task", "grant", "sell", "mkt_in", "mkt_out", "take", "gift", "upgrade", "fines",
-                    "stipend", "storage")
+                    "stipend", "storage", "rating_prize")
             tot = {k: sum(w[k] for w in wallets) for k in keys}
             week = {r["reason"]: r["s"] for r in db.q(f"""SELECT c.reason, SUM(c.delta) s FROM coins c JOIN students s ON s.id = c.student_id
                                                          WHERE c.ts > ? AND {where} GROUP BY c.reason""", (time.time() - 7 * 86400,) + args)}
@@ -7720,7 +7748,8 @@ def lb_person(db, m, crown, crowns=None):
             "badges": nick_badges(db, m, g, lg, crown, crowns or {}), "gifts": gift_icons(db, m["id"]), "league": lg,
             "ava": ava_icon(db, m["id"], look_of(db, m["id"])["ava"]),
             "class_id": m["class_id"], "crown": crown if m["id"] == crown else None,
-            "day": g["day"], "week": g["week"], "month": g["month"], "fire": g["fire"], "wk": g["wk"],
+            "day": g["rank"]["day"]["xp"], "week": g["rank"]["week"]["xp"], "month": g["rank"]["month"]["xp"],
+            "fire": g["fire"], "wk": g["rank"]["wk"]["xp"], "class_wk": g["wk"],
             "rank": {k: g["rank"][k] for k in ("day", "week", "month", "wk")}}
 
 
@@ -9222,7 +9251,7 @@ def econ_charts(db, sids, where, args, balance):
     now = time.time()
     days = [(datetime.now().date() - timedelta(days=i)).isoformat() for i in range(ECON_DAYS - 1, -1, -1)]
     row = {d: {"d": d, "work": 0.0, "fines": 0, "grant": 0, "sell": 0, "msell": 0, "gift": 0, "upgrade": 0, "take": 0, "mbuy": 0,
-               "stipend": 0, "storage": 0, "n_gift": 0, "n_upgrade": 0, "n_market": 0} for d in days}
+               "stipend": 0, "storage": 0, "rating_prize": 0, "n_gift": 0, "n_upgrade": 0, "n_market": 0} for d in days}
     for sid in sids:
         for d, (v, f) in game_summary(db, sid, brief=True).get("btc_days", {}).items():
             if d in row:
@@ -9243,7 +9272,7 @@ def econ_charts(db, sids, where, args, balance):
     out = []
     for d in days:
         x = row[d]
-        x["in"] = round(x["work"] + x["grant"] + x["sell"] + x["msell"] + x["stipend"])
+        x["in"] = round(x["work"] + x["grant"] + x["sell"] + x["msell"] + x["stipend"] + x["rating_prize"])
         x["out"] = round(x["gift"] + x["upgrade"] + x["take"] + x["mbuy"] + x["fines"] + x["storage"])
         t0 = time.mktime(datetime.strptime(d, "%Y-%m-%d").timetuple())
         x["rate"] = max(btc_rate_at(db, t0 + h * 3600) for h in range(24))
@@ -9437,7 +9466,7 @@ def econ_wallet(db, sid):
     return {"balance": g["coins"], "mined": g["mined"], "exam": g["exam_coins"], "mcko": g["mcko_coins"], "task": g["task_coins"],
             "grant": led.get("grant", 0), "sell": led.get("sell", 0), "mkt_in": led.get("msell", 0), "mkt_out": -led.get("mbuy", 0),
             "take": -led.get("take", 0), "gift": -led.get("gift", 0), "upgrade": -led.get("upgrade", 0),
-            "stipend": led.get("stipend", 0), "storage": -led.get("storage", 0),
+            "stipend": led.get("stipend", 0), "storage": -led.get("storage", 0), "rating_prize": led.get("rating_prize", 0),
             "fines": g["btc_fast"] * BTC_FAST_FINE, "xp": g["xp"]}
 
 
@@ -9810,7 +9839,7 @@ PROFILE_SHOW_MAX = 4                     # подарков в витрине п
 
 NOTICE_DAYS = 60                         # «Уведомления» — за столько дней
 NOTICE_MAX = 150
-NOTICE_COIN = {"grant", "take", "support", "storage", "stipend", "bidback", "msell", "class", "duel", "mcko"}
+NOTICE_COIN = {"grant", "take", "support", "storage", "stipend", "bidback", "msell", "class", "duel", "mcko", "rating_prize"}
 
 
 def notices_of(db, s):
@@ -9836,7 +9865,8 @@ def notices_of(db, s):
                      "support": ("Спасибо за помощь сайту", "🎁"), "storage": ("Плата за хранение монет", "📦"),
                      "stipend": ("Стипендия из банка рынка", "🎓"), "bidback": ("Ставка вернулась", "🔨"),
                      "msell": ("Твой подарок купили на рынке", "🏪"), "class": ("Битва классов", "🏆"),
-                     "duel": ("Выигрыш в дуэли", "⚔️"), "mcko": ("Награда за МЦКО", "📋")}[rs]
+                     "duel": ("Выигрыш в дуэли", "⚔️"), "mcko": ("Награда за МЦКО", "📋"),
+                     "rating_prize": ("Приз за место в рейтинге", "🏆")}[rs]
         out.append({"k": "coins", "ts": r["ts"], "ic": ic, "title": title,
                     "text": f"{'+' if d > 0 else '−'}{abs(d)} ₿" + (f" — {note}" if note else ""), "go": "coins", "id": r["id"]})
     for r in db.q("""SELECT m.id, m.ts, m.text, p.id AS pid, p.text AS q FROM support_msgs m JOIN support p ON p.id = m.support_id
@@ -9946,7 +9976,6 @@ def _game_summary(db, sid, brief=False, windows=None):
     """Опыт, уровень и достижения. windows — {имя: (с, до)}: опыт за произвольные промежутки (лиги, прошлая неделя)."""
     rate, _ = btc_rate_now(db)                     # курс монеты: раз в минуту — сколько учеников занимается сейчас
     windows = windows or {}
-    sums = {k: 0 for k in windows}
     rows = db.q("""SELECT task_id, grp, n, score, ts, exam, spent_ms, gave_up, reason, revealed FROM attempts WHERE student_id=? ORDER BY ts, id""", (sid,))
     exams = db.q("""SELECT started, finished, primary_score, test_score FROM exams
                     WHERE student_id=? AND finished IS NOT NULL ORDER BY finished""", (sid,))
@@ -9979,8 +10008,9 @@ def _game_summary(db, sid, brief=False, windows=None):
     dkey = lambda ts: time.strftime("%Y-%m-%d", time.localtime(ts))
 
     # рейтинг по периодам: заработанные ₿ и задания (всего и с ошибками) — очки = (XP + ₿) / 2 × доля заданий без ошибок
-    rank_win = dict({"day": (day0, float("inf")), "week": (week0, float("inf")), "month": (month0, float("inf")),
-                     "wk": (wk0, float("inf"))}, **windows)
+    rank_win = {k: ranking_rules.period_bounds(k, now) for k in ranking_rules.PERIOD_PRIZES}
+    rank_win.update(windows)
+    rank_xp = {k: 0 for k in rank_win}
     rank_btc = {k: Fraction(0) for k in rank_win}
     rank_seen, rank_err = {k: set() for k in rank_win}, {k: set() for k in rank_win}
 
@@ -10012,9 +10042,9 @@ def _game_summary(db, sid, brief=False, windows=None):
         earn(Fraction(v, k) * m, ts)
         if ts >= wk0:
             xp_wk += v
-        for k, (a, b) in windows.items():
+        for k, (a, b) in rank_win.items():
             if a <= ts < b:
-                sums[k] += v
+                rank_xp[k] += v
         if ts >= week0:
             week += v
         if ts >= month0:
@@ -10253,8 +10283,9 @@ def _game_summary(db, sid, brief=False, windows=None):
     coins_raw = mined + exam_coins + task_btc + extra - cnt["btc_fast"] * BTC_FAST_FINE
     coins = max(0, coins_raw)
     zr = db.q("SELECT freezes FROM students WHERE id=?", (sid,), one=True)
-    xp_of = dict({"day": xp_day, "week": week, "month": xp_month, "wk": xp_wk}, **sums)
-    rank = {k: rank_score(xp_of[k], rank_btc[k], len(rank_seen[k]), len(rank_err[k])) for k in rank_win}
+    rank = {k: rank_score(rank_xp[k], rank_btc[k], len(rank_seen[k]), len(rank_err[k])) for k in rank_win}
+    rank["wk"] = rank["week"]
+    sums = {k: rank_xp[k] for k in windows}
     out = {"xp": xp, "week": week, "day": xp_day, "month": xp_month, "fire": fire, "wk": max(0, xp_wk), "win": sums, "rank": rank,
            "fire_bonus": min(FIRE_BONUS_MAX, fire * FIRE_BONUS_PCT) if now >= fire_since else 0, "fire_bonus_max": FIRE_BONUS_MAX,
            "freezes": (zr["freezes"] or 0) if zr else 0, "froze": froze, "coins": coins, "coins_raw": coins_raw, "mined": mined, "exam_coins": exam_coins, "task_coins": task_btc, "mcko_coins": mcko_coins, "btc_rate": rate,
@@ -10367,13 +10398,8 @@ def restore_fire(db, sid, days, today=None):
 
 # ================================================================ соревнования
 LEAGUES = [("Бронзовая лига", "🥉"), ("Серебряная лига", "🥈"), ("Золотая лига", "🥇"), ("Алмазная лига", "💎")]
-LEAGUE_UP = [10, 5, 3, 0]  # сколько первых по опыту за неделю поднимаются: из бронзы 10, из серебра 5, из золота 3
-LEAGUE_DOWN = 3            # последние трое — в лигу ниже
-
-
-def league_min_demote(lg):
-    """Опускаем, только если в лиге столько человек: иначе зоны подъёма и спуска пересекались бы."""
-    return max(LEAGUE_UP[lg], LEAGUE_DOWN) + LEAGUE_DOWN
+LEAGUE_UP, LEAGUE_DOWN = ranking_prizes.LEAGUE_UP, ranking_prizes.LEAGUE_DOWN
+league_min_demote = ranking_prizes.league_min_demote
 
 
 LEAGUE_SHOW = 20           # мест в таблице лиги
@@ -10438,7 +10464,7 @@ def rank_students(db, tid):
 def league_row(db, sid):
     r = db.q("SELECT * FROM leagues WHERE student_id=?", (sid,), one=True)
     if not r:
-        db.x("INSERT OR IGNORE INTO leagues(student_id, league, week) VALUES(?,0,?)", (sid, week_key()))
+        db.x("INSERT OR IGNORE INTO leagues(student_id, league, week) VALUES(?,0,?)", (sid, ranking_rules.period_key("week", time.time())))
         r = db.q("SELECT * FROM leagues WHERE student_id=?", (sid,), one=True)
     return r
 
@@ -10502,43 +10528,28 @@ def class_rollover(db):
         LIVE.send(cm, "mine")
 
 
+def ranking_settle(db, now=None):
+    changed = ranking_prizes.settle(db, time.time() if now is None else now, game_summary, short_name, LEAGUES)
+    if changed:
+        with _GS_LOCK:
+            _LB_PEOPLE.clear()
+        LIVE.send(changed, "mine")
+
+
 def league_rollover(db):
-    """В понедельник: первые LEAGUE_UP[лига] поднимаются, последние трое опускаются. Лениво, один раз за неделю."""
-    cur = week_key()
-    with _COMP_LOCK:
-        prev = db.setting("league_week")
-        if prev == cur:
-            return
-        db.setting("league_week", cur)
-    if prev is None:                   # самый первый запуск лиг — все начинают в бронзе
-        return
-    w1 = week_start()
-    w0 = week_start(w1 - 3 * 86400)    # начало прошлой недели (с учётом перевода часов)
-    main_id = main_teacher()["id"]
-    groups = {}
-    for r in db.q("SELECT id, teacher_id FROM students WHERE COALESCE(is_teacher, 0) = 0 AND COALESCE(no_rank, 0) = 0"):
-        groups.setdefault(r["teacher_id"] or main_id, []).append(r["id"])
-    for ids in groups.values():
-        by_league = {}
-        for sid in ids:
-            lg = league_row(db, sid)["league"]
-            xpw = game_summary(db, sid, brief=True, windows={"prev": (w0, w1)})["rank"]["prev"]["score"]   # очки, как в таблице
-            by_league.setdefault(lg, []).append((xpw, sid))
-        for lg, members in by_league.items():
-            members.sort(key=lambda x: -x[0])
-            n = len(members)
-            for place, (xpw, sid) in enumerate(members, 1):
-                new, res = lg, ("stay" if xpw > 0 else None)
-                if place <= LEAGUE_UP[lg] and xpw > 0:
-                    new, res = lg + 1, "up"
-                elif n >= league_min_demote(lg) and place > n - LEAGUE_DOWN and lg > 0:
-                    new, res = lg - 1, "down"
-                db.x("""UPDATE leagues SET league=?, week=?, result=?, result_place=?, result_league=?, result_week=?
-                        WHERE student_id=?""", (new, cur, res, place, lg, prev, sid))
-                if place == 1 and xpw > 0:
-                    db.x("INSERT OR IGNORE INTO awards(student_id, kind, week, info) VALUES(?,'league1',?,?)", (sid, prev, lg))
-                if res == "up":
-                    db.x("INSERT OR IGNORE INTO awards(student_id, kind, week, info) VALUES(?,'up',?,?)", (sid, prev, lg))
+    ranking_settle(db)
+
+
+def ranking_loop(db, stop):
+    while not stop.is_set():
+        try:
+            ranking_settle(db)
+            # Settle at the coming midnight. The minute check also handles wall-clock changes.
+            delay = max(1, min(60, ranking_prizes.period_bounds("day", time.time())[1] - time.time()))
+        except Exception as e:
+            print(f"[призы рейтинга] {e!r}", flush=True)
+            delay = 60
+        stop.wait(delay)
 
 
 def daily_task_id(day=None):
@@ -12623,20 +12634,25 @@ def seed_demo(db, tid):
 
 
 def purge_guests(db):
-    removed = []
-    with db.transaction():
-        removed = [r['id'] for r in db.q("""SELECT s.id FROM together s JOIN teachers t ON t.id=s.teacher_id
-            WHERE t.guest=1 AND t.until < ?""", (time.time() - GUEST_KEEP_SECONDS,))]
-        _purge_guests(db)
+    with db.lock:
+        cutoff = time.time() - GUEST_KEEP_SECONDS
+        expired = db.q("SELECT id FROM teachers WHERE guest=1 AND until < ?", (cutoff,))
+        if not expired:
+            return
+        ranking_settle(db)  # preserve the places of real pupils before their teacher is removed
+        with db.transaction():
+            removed = [r['id'] for r in db.q("""SELECT s.id FROM together s JOIN teachers t ON t.id=s.teacher_id
+                WHERE t.guest=1 AND t.until < ?""", (cutoff,))]
+            _purge_guests(db, expired)
     for sid in removed:
         TOG.forget(sid)
 
 
-def _purge_guests(db):
+def _purge_guests(db, expired):
     """Закончившиеся гостевые аккаунты стираются через сутки. Настоящие ученики, которые всё же
     зарегистрировались по коду гостя, переходят главному учителю — как при удалении учителя."""
     main_id = main_teacher()["id"]
-    for t in db.q("SELECT id FROM teachers WHERE guest=1 AND until < ?", (time.time() - GUEST_KEEP_SECONDS,)):
+    for t in expired:
         db.x("DELETE FROM together WHERE teacher_id=?", (t["id"],))
         drop_demo(db, t["id"])
         for r in db.q("SELECT id FROM students WHERE teacher_id=? AND is_teacher=1", (t["id"],)):
@@ -13107,6 +13123,9 @@ def main():
         print("! Банк заданий не найден (data/bank.js). Сначала выполните: python build.py")
 
     httpd = BoundedHTTPServer((args.host, args.port), Handler)
+    ranking_stop = threading.Event()
+    ranking_thread = threading.Thread(target=ranking_loop, args=(APP.db, ranking_stop), name="ranking-prizes", daemon=True)
+    ranking_thread.start()
     threading.Thread(target=lambda: report_loop(lambda: recovery_origin(SITE_URL) or ""), name="reports", daemon=True).start()
     httpd.daemon_threads = True
     port = args.port
@@ -13129,6 +13148,8 @@ def main():
     try:
         httpd.serve_forever()
     finally:
+        ranking_stop.set()
+        ranking_thread.join(timeout=5)
         TOG.close()
         httpd.server_close()
         print("\nСервер остановлен; занятия сохранены.")

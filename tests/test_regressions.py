@@ -171,17 +171,19 @@ class AuditRegressionTest(unittest.TestCase):
         url = '/api/leaderboard'
         def claim(week):
             return self.post(url, {'claim_week': week})['show']
-        with mock.patch.object(server, 'week_key', return_value='2026-11-23'):
-            self.assertFalse(claim('2026-11-16'))
-            with ThreadPoolExecutor(2) as pool:
-                self.assertEqual(sorted(pool.map(claim, ['2026-11-23'] * 2)), [False, True])
-            self.assertTrue(self.c.req('GET', url, token=self.token)[1]['summary_seen'])
-        with mock.patch.object(server, 'week_key', return_value='2026-11-30'):
-            self.assertTrue(claim('2026-11-30'))
-            self.assertFalse(claim('2026-11-30'))
+        rules = server.ranking_rules
+        start, end = rules.period_bounds('week', time.time())
+        current, previous, upcoming = (rules.period_key('week', ts) for ts in (start, start - 1, end))
+        self.assertFalse(claim(previous))
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(claim, [current] * 2)), [False, True])
+        self.assertTrue(self.c.req('GET', url, token=self.token)[1]['summary_seen'])
+        with mock.patch.object(rules, 'period_key', return_value=upcoming):
+            self.assertTrue(claim(upcoming))
+            self.assertFalse(claim(upcoming))
             token, _ = self.student()
-            self.assertFalse(self.post(url, {'claim_week': '2026-11-30', 'already_seen': True}, token)['show'])
-            self.assertFalse(self.post(url, {'claim_week': '2026-11-30'}, token)['show'])
+            self.assertFalse(self.post(url, {'claim_week': upcoming, 'already_seen': True}, token)['show'])
+            self.assertFalse(self.post(url, {'claim_week': upcoming}, token)['show'])
 
     def test_solution_is_attached_only_to_its_own_work(self):
         cid, aid = self.work(tasks=['b:5'])
