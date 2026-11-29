@@ -576,9 +576,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((g1["fire"], g1["day"]), (g0["fire"], g0["day"]))
         self.assertNotIn("dejavu", [a["id"] for a in g1["ach"]])            # «Дежавю» (решить одно задание трижды) убрано
         st, d = self.req("GET", "/api/leaderboard", token=tok)
-        me_row = next(r for r in d["boards"]["day"]["top"] if r["me"])          # рейтинг дня по опыту с полуночи МСК
+        me_row = next(r for r in d["boards"]["day"]["top"] if r["me"])          # рейтинг дня по очкам с полуночи МСК
         self.assertEqual((me_row["name"], me_row["xp"]), ("Подборкин П.", server.task_xp(server.APP.bank.tasks["b:6"]["n"], server.APP.bank.tasks["b:6"].get("r")) + 5))
-        self.assertEqual(me_row["value"], me_row["xp"])
+        self.assertEqual(me_row["value"], round((me_row["xp"] + me_row["btc"]) / 2 * (1 - me_row["err"] / me_row["tasks"])))
         self.assertEqual((d["boards"]["day"]["me"]["xp"], d["boards"]["day"]["me"]["value"]), (me_row["xp"], me_row["value"]))
         self.assertLessEqual(len(d["boards"]["week"]["top"]), 10)
         self.assertIn("fire", d["boards"])
@@ -3579,11 +3579,13 @@ class ServerTest(unittest.TestCase):
         self.assertGreater(a["xp"], b["xp"])
         self.assertEqual((a["tasks"], a["err"], a["acc"]), (20, 10, 50))
         self.assertEqual((b["err"], b["acc"]), (0, 100))
-        self.assertLess(a["place"], b["place"])  # в личном рейтинге выше ученик с большим XP
-        self.assertEqual(a["value"], a["xp"])
-        la, lb = da["league"]["me"], db_["league"]["me"]
-        self.assertEqual(la["value"], round((la["xp"] + la["btc"]) / 2 * 0.5))
-        self.assertLess(lb["place"], la["place"])  # в лиге учитывается точность
+        for key in ("day", "week", "month", "league"):
+            with self.subTest(board=key):
+                more_xp, more_accurate = da[key]["me"], db_[key]["me"]
+                self.assertEqual(da[key]["metric"], "score")
+                self.assertGreater(more_xp["xp"], more_accurate["xp"])
+                self.assertEqual(more_xp["value"], round((more_xp["xp"] + more_xp["btc"]) / 2 * 0.5))
+                self.assertLess(more_accurate["place"], more_xp["place"])
 
     def test_gift_market_and_charts(self):
         db = server.APP.db

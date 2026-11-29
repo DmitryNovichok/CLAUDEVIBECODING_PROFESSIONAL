@@ -6413,9 +6413,9 @@
   const LEAGUE_ICONS = ['🥉', '🥈', '🥇', '💎'];
   const LEAGUE_NAMES = ['Бронзовая', 'Серебряная', 'Золотая', 'Алмазная'];
   const LEAGUE_TO = ['бронзовую', 'серебряную', 'золотую', 'алмазную'];      // «поднимутся в … лигу»
-  const lbValue = (key, v) => key === 'xp' ? `${num(v)} XP` : key === 'fire' ? `<span class="pf-fire${fireCls(v)}" title="${fireTier(v)[2]}">${FLAME}</span>${v} ${plural(v, 'день', 'дня', 'дней')}` : `${v} ${plural(v, 'очко', 'очка', 'очков')}`;
+  const lbValue = (key, v) => key === 'fire' ? `<span class="pf-fire${fireCls(v)}" title="${fireTier(v)[2]}">${FLAME}</span>${v} ${plural(v, 'день', 'дня', 'дней')}` : `${v} ${plural(v, 'очко', 'очка', 'очков')}`;
   /** Из чего сложились очки: опыт, заработанные ₿ и доля заданий без ошибок за период. */
-  const lbParts = (key, r) => (key === 'xp' || r.xp == null ? '' : `${r.xp} XP · ${r.btc} ₿ · ${r.acc}%<span class="lp-noerr"> без ошибок</span>`);
+  const lbParts = r => (r.xp == null ? '' : `${r.xp} XP · ${r.btc} ₿ · ${r.acc}%<span class="lp-noerr"> без ошибок</span>`);
   /** Значок у ника: строка (старый формат) или {i, t, n} — у повторяемых наград маленькое число, сколько раз получена. */
   const badgeHtml = b => typeof b === 'string' ? esc(b)
     : `<span class="bdg" title="${esc(b.t || '')}${b.n ? ' × ' + b.n : ''}">${esc(b.i)}${b.n ? `<sup>${b.n}</sup>` : ''}</span>`;
@@ -6466,7 +6466,7 @@
       return `<div class="lp-pd lp-p${r.place}${r.me ? ' me' : ''}${z ? ' z-' + z : ''}">${r.place === 1 ? '<span class="lp-crown" aria-hidden="true">👑</span>' : ''}
         ${lbAvatar(r, r.place === 1 ? 64 : 52)}${lbNm(r)}${r.level ? `<small class="fm-muted">ур. ${r.level}</small>` : ''}
         <span class="lp-medal">${placeHtml(r.place)}</span><b class="lp-val">${lbValue(key, r.value)}</b>
-        ${lbParts(key, r) ? `<small class="lp-parts">${lbParts(key, r)}</small>` : ''}${lbIcons(lbItems(r, topGift(r)), 2, 'lp-chips')}
+        ${lbParts(r) ? `<small class="lp-parts">${lbParts(r)}</small>` : ''}${lbIcons(lbItems(r, topGift(r)), 2, 'lp-chips')}
         <i class="lp-step"></i></div>`;
     };
     const order = [top.find(r => r.place === 2), top.find(r => r.place === 1), top.find(r => r.place === 3)].filter(Boolean);
@@ -6474,7 +6474,7 @@
       const z = zoneOf(r);
       return `${lines(r)}<div class="lp-row${r.me ? ' me' : ''}${z ? ' z-' + z : ''}"><span class="lp-place">${r.place}</span>${lbAvatar(r, 36)}
         <span class="lp-who">${lbNm(r)}${r.level ? `<small>ур. ${r.level}</small>` : ''}</span>${lbIcons(lbItems(r, topGift(r)), 3)}
-        <span class="lp-val"><b>${lbValue(key, r.value)}</b>${lbParts(key, r) ? `<small>${lbParts(key, r)}</small>` : ''}</span></div>`;
+        <span class="lp-val"><b>${lbValue(key, r.value)}</b>${lbParts(r) ? `<small>${lbParts(r)}</small>` : ''}</span></div>`;
     };
     return `${order.length ? `<div class="lp-podium n${order.length}">${order.map(pd).join('')}</div>` : ''}
       <div class="lp-list">${rest.map(row).join('')}${tail.length ? `<div class="lp-gap">…</div>${tail.map(row).join('')}` : ''}</div>`;
@@ -6493,7 +6493,7 @@
       timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
     }) : '';
     return `<section class="lb-prizes"><h3>Награды по итогам ${period}</h3><dl>${labels}</dl>
-      <p>Для награды нужно набрать больше 0 ${board.metric === 'xp' ? 'XP' : 'очков'}.${forecast}
+      <p>Для награды нужно набрать больше 0 очков.${forecast}
         ${ends ? `Итоги ${esc(ends)} МСК.` : ''}</p></section>`;
   }
 
@@ -6555,19 +6555,18 @@
     if (key === 'league') return B.league || B.leagues ? leaguesHtml(B, view) + pointsRule() : '';
     if (key === 'classes') return B.classes ? classesHtml(B.classes) : '';
     const b = B[key] || { top: [] };
-    const metric = b.metric === 'xp' ? 'xp' : key;
     const period = { day: 'дня', week: 'недели', month: 'месяца' }[key];
     const prizes = period ? rankPrizes(b, period) : '';
     const rules = key === 'fire' ? '<p class="fm-muted lb-legend">Место зависит от числа дней подряд с огоньком.</p>'
-      : metric === 'xp' ? '<p class="fm-muted lb-legend">Место определяется опытом, заработанным за этот период.</p>' : pointsRule();
+      : pointsRule();
     if (!b.top.length) {
       return prizes + `<p class="fm-muted lb-empty">${key === 'day' ? 'Сегодня ещё никто не решал — стань первым!'
         : key === 'fire' ? 'Пока ни у кого не горит огонёк. Реши 3 задания за день, чтобы зажечь его.' : 'В этом рейтинге пока никого — реши задание, чтобы попасть сюда.'}</p>` + rules;
     }
     const mine = b.me && b.me.place > 10
-      ? `<p class="lb-mine">Твоё место: <b>${b.me.place}</b> из ${b.total} · ${lbValue(metric, b.me.value)}${lbParts(metric, b.me) ? ` (${lbParts(metric, b.me).replace(/<[^>]+>/g, '')})` : ''}</p>`
+      ? `<p class="lb-mine">Твоё место: <b>${b.me.place}</b> из ${b.total} · ${lbValue(key, b.me.value)}${lbParts(b.me) ? ` (${lbParts(b.me).replace(/<[^>]+>/g, '')})` : ''}</p>`
       : (!b.me ? `<p class="lb-mine fm-muted">${key === 'fire' ? 'Зажги огонёк — и попадёшь в рейтинг' : 'Реши задание — и попадёшь в рейтинг'}</p>` : '');
-    return `${prizes}${podiumHtml(b.top, metric)}${mine}${rules}`;
+    return `${prizes}${podiumHtml(b.top, key)}${mine}${rules}`;
   }
   function boardsHtml(d, key, leagueView) {
     const noClasses = !(d.boards && d.boards.classes && d.boards.classes.list.length);   // учитель не включил битву классов
@@ -6833,7 +6832,7 @@
     if (!LB) { $('#forecastBody').innerHTML = '<h2 class="fm-title">Рейтинг</h2><p class="fm-muted">Нет связи с сервером.</p>'; return; }
     $('#forecastBody').innerHTML = `<h2 class="fm-title">Рейтинг</h2>
       ${LB.spectator && !TEACHER ? '<p class="daily-used">Сейчас ты не участвуешь в рейтингах — решай задания как обычно: опыт и монеты начисляются.</p>' : ''}${LB.spectator && TEACHER ? '<p class="daily-used">🎓 Вы учитель: рейтинг ваших учеников виден, но вы сами в нём не участвуете — ни в лиге, ни в ТОП-10, ни в дуэлях.</p>' : ''}
-      <p class="fm-note">${LB.spectator && TEACHER ? 'Ваши ученики' : 'Ученики твоего учителя'}. Топ за день, неделю и месяц определяется по XP. В лигах учитываются очки с понедельника. Можно получить награды сразу в нескольких рейтингах.</p>${boardsHtml(LB, tab || 'league')}`;
+      <p class="fm-note">${LB.spectator && TEACHER ? 'Ваши ученики' : 'Ученики твоего учителя'}. В лигах и личных рейтингах за день, неделю и месяц места определяются по очкам за период. В лигах неделя начинается в понедельник. Можно получить награды сразу в нескольких рейтингах.</p>${boardsHtml(LB, tab || 'league')}`;
   }
 
   // «Тебя обогнали!»: сравниваем лигу с тем, что видели в прошлый раз

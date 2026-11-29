@@ -20,6 +20,8 @@ test.afterAll(async () => { await fixture?.stop(); });
 
 async function checkPrizes(panel, heading, awards, board) {
   expect(board.prizes).toEqual(awards);
+  expect(board.metric).toBe('score');
+  await expect(panel).toContainText('0 очков');
   // A remote pupil sees the payout deadline in school time, regardless of device timezone.
   await expect(panel.locator('p')).toContainText(/00:00\s*МСК/);
   await expect(panel.getByRole('heading', {name:heading, exact:true})).toBeVisible();
@@ -62,7 +64,8 @@ test('pupil sees the advertised calendar and league prizes, separately from stre
     for (const [tab, period, awards] of periods) {
       await wrap.locator('[data-lbtab="' + tab + '"]').click();
       await checkPrizes(prizes, 'Награды по итогам ' + period, awards, boards[tab]);
-      await expect(prizes).toContainText('0 XP');
+      await expect(wrap.locator('.lb-body .lb-legend')).toContainText('(XP + заработанные за учёбу ₿) / 2 × доля заданий без ошибок');
+      await expect(page.locator('#forecastBody')).not.toContainText(/определяется по XP|определяется опытом/i);
       if (tab === 'month') {
         await prizes.scrollIntoViewIfNeeded();
         await page.screenshot({path:testInfo.outputPath('monthly-prizes-' + width + '.png')});
@@ -73,7 +76,6 @@ test('pupil sees the advertised calendar and league prizes, separately from stre
       await wrap.locator('[data-lgview="' + idx + '"]').click();
       await expect(wrap.locator('.lg-head')).toContainText(boards.leagues[idx].name);
       await checkPrizes(prizes, 'Награды по итогам недели в лиге', awards, boards.leagues[idx]);
-      await expect(prizes).toContainText('0 очков');
       await expect(prizes).not.toContainText('Если сохранишь');
     }
     await wrap.locator('[data-lbtab="fire"]').click();
@@ -92,8 +94,16 @@ test('pupil sees the advertised calendar and league prizes, separately from stre
   expect((await check.json()).correct).toBe(true);
   const updated = page.waitForResponse(r => new URL(r.url()).pathname === '/api/leaderboard' && r.ok());
   await page.reload();
-  const monthly = (await (await updated).json()).boards.month;
-  expect(monthly.me.value).toBeGreaterThan(0);
+  const earned = (await (await updated).json()).boards;
+  for (const [key] of periods) {
+    const me = earned[key].me;
+    expect(me.acc).toBe(100);
+    expect(me.value).toBeGreaterThan(0);
+    // The one correctly solved fixture task earns different XP and ranking points.
+    expect(Math.abs(me.value - (me.xp + me.btc) / 2)).toBeLessThanOrEqual(0.5);
+    expect(me.value).not.toBe(me.xp);
+  }
+  const monthly = earned.month;
   await page.locator('[data-hub-go="league"]').click();
   await wrap.locator('[data-lbtab="month"]').click();
   const projection = (await prizes.locator('p').innerText()).replace(/\s/g, '');

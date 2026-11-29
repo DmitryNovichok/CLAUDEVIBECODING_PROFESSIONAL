@@ -5064,7 +5064,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 if key == "fire":
                     return p[key]
                 rk = p["rank"][key]
-                return ranking_rules.rank_value(key, rk["score"], rk["xp"])
+                return rk["score"]
 
             def order(key):
                 return lambda p: ranking_rules.rank_order(value(p, key), p[key], p["name"], p["sid"])
@@ -5080,11 +5080,11 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                                              badges=p["badges"], gifts=p.get("gifts", []))
             boards = {}
             for key in ("day", "week", "month", "fire"):
-                ranked = sorted((p for p in people if value(p, key) > 0), key=order(key))
+                ranked = sorted((p for p in people if p[key] > 0 or value(p, key) > 0), key=order(key))
                 mine = next((stat(p, key, i + 1) for i, p in enumerate(ranked) if p["me"]), None)
                 boards[key] = {"top": [pub(p, key, i + 1) for i, p in enumerate(ranked[:10])], "me": mine, "total": len(ranked)}
                 if key in periods:
-                    boards[key].update(metric=ranking_rules.metric(key), prizes=ranking_rules.PERIOD_PRIZES[key], ends=periods[key][1])
+                    boards[key].update(metric="score", prizes=ranking_rules.PERIOD_PRIZES[key], ends=periods[key][1])
             # Лига: очки за календарную неделю по Москве.
             me = next((p for p in people if p["me"]), dict(my_row, league=0))
             lr = league_row(db, s["id"])

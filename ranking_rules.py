@@ -27,14 +27,6 @@ def period_key(kind, ts):
     return datetime.fromtimestamp(period_bounds(kind, ts)[0], MSK).date().isoformat()
 
 
-def metric(kind):
-    return "xp" if kind in PERIOD_PRIZES else "score"
-
-
-def rank_value(kind, score, xp):
-    return xp if metric(kind) == "xp" else score
-
-
 def rank_order(value, xp, display_name, sid):
     # The ID keeps namesakes tied on score and XP in the same order for every viewer.
     return -value, -xp, display_name, sid

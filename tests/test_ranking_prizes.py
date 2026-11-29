@@ -95,7 +95,7 @@ class RankingPrizesTest(unittest.TestCase):
         self.assertEqual(len(self.payouts()), 25)
         self.assertEqual(self.db.q('SELECT league FROM leagues WHERE student_id=?', (groups[0][0],), one=True)['league'], 1)
 
-    def test_personal_xp_and_league_accuracy_choose_different_winners(self):
+    def test_paid_places_match_composite_points_on_every_public_board(self):
         xp_leader = self.pupil('Ученик с опытом')
         last_name = self.pupil('Яковлев Пётр')
         first_name = self.pupil('Алексеев Пётр')
@@ -103,12 +103,27 @@ class RankingPrizesTest(unittest.TestCase):
             self.earn(sid, xp, self.midnight - 200)
         self.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,score,spent_ms,answers)
                      VALUES(?,?,'synthetic:miss',5,0,120000,'["0", "1"]')""", (xp_leader, self.midnight - 60))
+        viewer = self.db.q('SELECT * FROM students WHERE id=?', (xp_leader,), one=True)
+        endpoint = SimpleNamespace(student=lambda data: viewer, send_json=lambda body: body)
+        with patch.object(server.time, 'time', return_value=self.midnight - 1), patch.object(server, '_LB_PEOPLE', {}):
+            boards = server.Handler.api_route(endpoint, 'GET', '/api/leaderboard', {}, {})['boards']
+            leaders = server.game_summary(self.db, xp_leader, brief=True)['rank']['day']
+            self.assertGreater(leaders['xp'], boards['day']['top'][0]['xp'])
+            self.assertEqual((leaders['acc'], leaders['score']), (0, 0))
 
         server.ranking_settle(self.db, now=self.midnight)
-        for kind, period in (('day', self.sunday), ('week', self.week), ('month', '2027-01-01')):
-            self.assertEqual([row[1] for row in self.awards(kind, period)], [xp_leader, first_name, last_name])
-        self.assertEqual(self.awards('league', self.week, league=0),
-                         [(1, first_name, 3000), (2, last_name, 1500)])
+        periods = {'day': self.sunday, 'week': self.week, 'month': '2027-01-01', 'league': self.week}
+        for kind, period in periods.items():
+            with self.subTest(kind=kind):
+                board = boards[kind]
+                self.assertEqual(board['metric'], 'score')
+                placed = [r for r in board['top'] if r['value'] > 0]
+                self.assertEqual([r['sid'] for r in placed], [first_name, last_name])  # same score, sorted by name
+                expected = [(r['place'], r['sid'], board['prizes'][r['place'] - 1]) for r in placed]
+                self.assertEqual(self.awards(kind, period, league=0 if kind == 'league' else -1), expected)
+        self.assertEqual(server.game_summary(self.db, first_name, brief=True)['coins'], 39000)
+        self.assertEqual(server.game_summary(self.db, last_name, brief=True)['coins'], 24500)
+        self.assertEqual(server.game_summary(self.db, xp_leader, brief=True)['coins'], 0)
 
     def test_concurrent_catchup_retries_after_a_rolled_back_credit(self):
         self.db.setting('ranking_prize_day', '2027-02-02')  # Tuesday through Friday during downtime.

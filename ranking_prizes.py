@@ -1,7 +1,7 @@
 """Settle calendar leaderboards and the previous week's leagues atomically."""
 from datetime import date, datetime, timedelta
 
-from ranking_rules import MSK, LEAGUE_PRIZES, PERIOD_PRIZES, period_bounds, period_key, rank_order, rank_value
+from ranking_rules import MSK, LEAGUE_PRIZES, PERIOD_PRIZES, period_bounds, period_key, rank_order
 
 
 LEAGUE_UP = [10, 5, 3, 0]
@@ -66,12 +66,10 @@ def _settle_boundary(db, end, kinds, advance_leagues, pay, now, game_summary, sh
         for kind in periods:
             key = "prize_" + kind
             score, xp = summary["rank"][key]["score"], max(0, summary["win"][key])
-            if pay:
-                value = rank_value(kind, score, xp)
-                if value > 0:
-                    boards.setdefault((kind, tid, -1), []).append((value, xp, name, sid))
+            if pay and score > 0:
+                boards.setdefault((kind, tid, -1), []).append((score, xp, name, sid))
             if kind == "week" and advance_leagues:
-                boards.setdefault(("league", tid, p["league"]), []).append((rank_value("league", score, xp), xp, name, sid))
+                boards.setdefault(("league", tid, p["league"]), []).append((score, xp, name, sid))
     changed = set()
     for (kind, tid, lg), members in boards.items():
         members.sort(key=lambda m: rank_order(*m))
