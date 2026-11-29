@@ -6481,6 +6481,22 @@
   }
   const daysLeft = endSec => Math.max(0, Math.ceil((endSec * 1000 - Date.now()) / 864e5));
 
+  function rankPrizes(board, period) {
+    const prizes = board.prizes;
+    if (!prizes?.length) return '';
+    const labels = prizes.map((amount, i) =>
+      `<div><dt>${i + 1}-е место</dt><dd>${num(amount)} ₿</dd></div>`).join('');
+    const me = board.me;
+    const forecast = me?.value > 0 && prizes[me.place - 1] > 0
+      ? ` Если сохранишь ${me.place}-е место, получишь ${num(prizes[me.place - 1])} ₿.` : '';
+    const ends = board.ends ? new Date(board.ends * 1000).toLocaleString('ru-RU', {
+      timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
+    }) : '';
+    return `<section class="lb-prizes"><h3>Награды по итогам ${period}</h3><dl>${labels}</dl>
+      <p>Для награды нужно набрать больше 0 очков.${forecast}
+        ${ends ? `Итоги ${esc(ends)} МСК.` : ''}</p></section>`;
+  }
+
   function leagueHtml(L) {
     const zoneOf = r => (r.value > 0 && r.place <= L.up ? 'up' : L.down && r.place > L.total - L.down ? 'down' : '');
     const lines = r => (L.up && r.place === L.up + 1 ? `<div class="lp-zone up">▲ ${L.up === 1 ? 'первый поднимется' : `топ-${L.up} поднимутся`}</div>` : '')
@@ -6491,6 +6507,7 @@
         <div class="fm-muted">Итоги в понедельник — ${left ? `через ${left} ${plural(left, 'день', 'дня', 'дней')}` : 'сегодня ночью'}.
         ${L.up ? `Первые ${L.up} поднимутся в ${LEAGUE_TO[L.idx + 1]} лигу.` : 'Это высшая лига — удержись в ней!'}
         ${L.down ? ` Последние ${L.down} опустятся.` : ''}</div></div></div>
+      ${rankPrizes(L, 'недели в лиге')}
       ${L.top.length ? podiumHtml(L.top, 'league', zoneOf, lines,
           mineOut ? [{ place: L.me.place, name: 'Ты', me: true, level: '', badges: [], value: L.me.value, sid: student && student.sid }] : [])
         : '<p class="fm-muted lb-empty">В лиге пока никого — реши задание, и ты в игре.</p>'}
@@ -6524,35 +6541,39 @@
     const sw = all.length ? `<div class="lg-switch" role="tablist">${all.map(L => `<button type="button" data-lgview="${L.idx}" class="${L.idx === idx ? 'on' : ''}">
         <span>${L.icon}</span>${esc(LEAGUE_NAMES[L.idx])}<small>${L.total}${own && L.idx === own.idx ? ' · твоя' : ''}</small></button>`).join('')}</div>` : '';
     if (!all.length || (own && idx === own.idx)) return sw + (own ? leagueHtml(own) : '');
-    const L = Object.assign({}, all[idx], { ends: own ? own.ends : 0, me: null });
+    const L = Object.assign({}, all[idx], { ends: all[idx].ends || own?.ends, me: null });
     const note = own ? (idx === own.idx + 1 ? `Ты в лиге «${esc(LEAGUE_NAMES[own.idx])}». Попасть сюда — войти в первые ${own.up} своей лиги по итогам недели.`
       : idx > own.idx ? `Ты в лиге «${esc(LEAGUE_NAMES[own.idx])}». Сюда ведут лиги по очереди: каждую неделю — на одну ступень выше.`
       : `Ты выше — в лиге «${esc(LEAGUE_NAMES[own.idx])}».`) : '';
     return sw + leagueHtml(L) + (note ? `<p class="fm-muted lb-mine">${note}</p>` : '');
   }
+  function pointsRule() {
+    return '<p class="fm-muted lb-legend"><b>Как считаются очки</b><br>(XP + заработанные за учёбу ₿) / 2 × доля заданий без ошибок. При 300 XP, 40 ₿ и 90% заданий без ошибок получится 153 очка. Вторую попытку и показ ответа учитываем как ошибку.</p>';
+  }
   function boardHtml(d, key, view) {
     const B = d.boards || {};
-    if (key === 'league') return B.league || B.leagues ? leaguesHtml(B, view) : '';
+    if (key === 'league') return B.league || B.leagues ? leaguesHtml(B, view) + pointsRule() : '';
     if (key === 'classes') return B.classes ? classesHtml(B.classes) : '';
     const b = B[key] || { top: [] };
+    const period = { day: 'дня', week: 'недели', month: 'месяца' }[key];
+    const prizes = period ? rankPrizes(b, period) : '';
+    const rules = key === 'fire' ? '<p class="fm-muted lb-legend">Место зависит от числа дней подряд с огоньком.</p>'
+      : pointsRule();
     if (!b.top.length) {
-      return `<p class="fm-muted lb-empty">${key === 'day' ? 'Сегодня ещё никто не решал — стань первым!'
-        : key === 'fire' ? 'Пока ни у кого не горит огонёк. Реши 3 задания за день, чтобы зажечь его.' : 'В этом рейтинге пока никого — реши задание, чтобы попасть сюда.'}</p>`;
+      return prizes + `<p class="fm-muted lb-empty">${key === 'day' ? 'Сегодня ещё никто не решал — стань первым!'
+        : key === 'fire' ? 'Пока ни у кого не горит огонёк. Реши 3 задания за день, чтобы зажечь его.' : 'В этом рейтинге пока никого — реши задание, чтобы попасть сюда.'}</p>` + rules;
     }
     const mine = b.me && b.me.place > 10
       ? `<p class="lb-mine">Твоё место: <b>${b.me.place}</b> из ${b.total} · ${lbValue(key, b.me.value)}${lbParts(b.me) ? ` (${lbParts(b.me).replace(/<[^>]+>/g, '')})` : ''}</p>`
       : (!b.me ? `<p class="lb-mine fm-muted">${key === 'fire' ? 'Зажги огонёк — и попадёшь в рейтинг' : 'Реши задание — и попадёшь в рейтинг'}</p>` : '');
-    return `${podiumHtml(b.top, key)}${mine}`;
+    return `${prizes}${podiumHtml(b.top, key)}${mine}${rules}`;
   }
-  function boardsHtml(d, key) {
+  function boardsHtml(d, key, leagueView) {
     const noClasses = !(d.boards && d.boards.classes && d.boards.classes.list.length);   // учитель не включил битву классов
     const tabs = LB_TABS.filter(([k]) => k !== 'classes' || !noClasses);
     return `<div class="lb-wrap" data-lb='${esc(JSON.stringify(d))}'>
       <div class="lb-tabs" role="tablist">${tabs.map(([k, t]) => `<button type="button" data-lbtab="${k}" class="${k === key ? 'on' : ''}">${t}</button>`).join('')}</div>
-      <div class="lb-body">${boardHtml(d, key)}</div>
-      <p class="fm-muted lb-legend"><b>Место — по очкам</b> за период: (XP + заработанные ₿) / 2 × доля заданий без ошибок. Например, 300 XP и 40 ₿,
-        а ошибки были в 10% заданий: (300 + 40) / 2 × 0,9 = 153 очка. Ошибка — неверный ответ, решение со второй попытки или «Показать ответ».
-        Огонёк — по дням подряд.</p>
+      <div class="lb-body">${boardHtml(d, key, leagueView)}</div>
       <p class="fm-muted lb-legend">Нажми на имя — откроется профиль с наградами. Значки у ника (до трёх) каждый выбирает сам в своём профиле;
         число у значка — сколько раз награда получена: 👑 — быстрее всех решил задание дня, 🏆 — 1-е место в лиге за неделю, 🚀 — повышение, ⚔️ — победа в дуэли.</p></div>`;
   }
@@ -6811,7 +6832,7 @@
     if (!LB) { $('#forecastBody').innerHTML = '<h2 class="fm-title">Рейтинг</h2><p class="fm-muted">Нет связи с сервером.</p>'; return; }
     $('#forecastBody').innerHTML = `<h2 class="fm-title">Рейтинг</h2>
       ${LB.spectator && !TEACHER ? '<p class="daily-used">Сейчас ты не участвуешь в рейтингах — решай задания как обычно: опыт и монеты начисляются.</p>' : ''}${LB.spectator && TEACHER ? '<p class="daily-used">🎓 Вы учитель: рейтинг ваших учеников виден, но вы сами в нём не участвуете — ни в лиге, ни в ТОП-10, ни в дуэлях.</p>' : ''}
-      <p class="fm-note">${LB.spectator && TEACHER ? 'Ваши ученики' : 'Ученики твоего учителя'}. Лига — очки с понедельника; день, неделя, месяц — ТОП-10.</p>${boardsHtml(LB, tab || 'league')}`;
+      <p class="fm-note">${LB.spectator && TEACHER ? 'Ваши ученики' : 'Ученики твоего учителя'}. В лигах и личных рейтингах за день, неделю и месяц места определяются по очкам за период. В лигах неделя начинается в понедельник. Можно получить награды сразу в нескольких рейтингах.</p>${boardsHtml(LB, tab || 'league')}`;
   }
 
   // «Тебя обогнали!»: сравниваем лигу с тем, что видели в прошлый раз
@@ -8676,7 +8697,7 @@
   }
   function logTab(G) {
     const why = { grant: '➕ Учитель', take: '➖ Учитель', gift: '🎁 Покупка', upgrade: '✨ Улучшение', sell: '💰 Продажа',
-      mbuy: '🏪 Купил у', msell: '🏪 Продал —', bid: '🔨 Ставка —', bidback: '↩ Вернулась ставка:', storage: '📦 Хранение', stipend: '🎓 Стипендия', duel: '⚔️ Дуэль', class: '🏆 Битва классов', mcko: '📋 МЦКО' };
+      mbuy: '🏪 Купил у', msell: '🏪 Продал —', bid: '🔨 Ставка —', bidback: '↩ Вернулась ставка:', storage: '📦 Хранение', stipend: '🎓 Стипендия', duel: '⚔️ Дуэль', class: '🏆 Битва классов', rating_prize: '🏆 Приз за место в рейтинге', mcko: '📋 МЦКО' };
     const sum = [G.task_coins ? `🧩 за задания <b class="xp-plus">+${num(G.task_coins)}</b>` : '', G.exam_coins ? `🎓 за варианты <b class="xp-plus">+${num(G.exam_coins)}</b>` : '',
       G.mcko_coins ? `📋 за МЦКО <b class="xp-plus">+${num(G.mcko_coins)}</b>` : '', G.fines ? `⏱ штрафы <b class="xp-minus">−${num(G.fines)}</b>` : ''].filter(Boolean);
     const rows = G.ledger.map(r => `<tr><td class="fm-muted">${gfDate(r.ts).slice(0, 5)}</td><td>${why[r.reason] || esc(r.reason)}${r.note ? (['mbuy', 'msell', 'bid', 'bidback'].includes(r.reason) ? ` ${esc(r.note)}` : ` <span class="fm-muted">«${esc(r.note)}»</span>`) : ''}</td>
@@ -9092,6 +9113,7 @@
       : c.reason === 'bidback' ? `🔨 ${c.note}: ₿ ${c.delta} вернулись`
       : c.reason === 'storage' ? `📦 Плата за хранение большой суммы: −${-c.delta} ₿. Монеты выгоднее тратить, чем копить`
       : c.reason === 'stipend' ? `🎓 Стипендия из банка рынка: +${c.delta} ₿ — ${c.note}`
+      : c.reason === 'rating_prize' ? `🏆 Приз за место в рейтинге: +${c.delta} ₿ · ${c.note}`
       : c.reason === 'class' ? `🏆 Битва классов: +${c.delta} ₿ — ${c.note}`
       : c.reason === 'mcko' ? `📋 МЦКО «${c.note}» · +${c.delta} ₿`
       : c.reason === 'support' ? `🎁 Спасибо за помощь сайту: +${c.delta} ₿ — ${c.note}`
@@ -10779,7 +10801,8 @@
     const w = $('#forecastBody .lb-wrap');
     if (open && isOpen() && LB) {
       const on = w.querySelector('.lb-tabs .on');
-      w.outerHTML = boardsHtml(LB, on ? on.dataset.lbtab : 'league');
+      const selectedLeague = w.querySelector('[data-lgview].on');
+      w.outerHTML = boardsHtml(LB, on ? on.dataset.lbtab : 'league', selectedLeague ? +selectedLeague.dataset.lgview : null);
     }
   }
   /** Учитель ответил в техподдержке: точка на кнопке, уведомление; открытые темы обновляем с сохранением черновика. */

@@ -1645,7 +1645,7 @@
   // ------------------------------------------------------------ экономика: обзор, журнал изменений, кошелёк ученика
   const ECO_KIND = { mcko: '📋 Награда за МЦКО', gift: '🎁 Покупка', upgrade: '✨ Улучшение', sell: '💰 Продажа', grant: '➕ Начислил учитель', take: '➖ Снял учитель',
     teacher_gift: '🎁 Подарок от учителя', work: '🏅 Подарок за труд', removed: '🗑 Удалён учителем',
-    mbuy: '🏪 Купил на рынке', msell: '🏪 Продал на рынке', bid: '🔨 Ставка на торгах', bidback: '↩ Ставку вернули', stipend: '🎓 Стипендия из банка', storage: '📦 Плата за хранение', class: '🏆 Битва классов' };
+    mbuy: '🏪 Купил на рынке', msell: '🏪 Продал на рынке', bid: '🔨 Ставка на торгах', bidback: '↩ Ставку вернули', stipend: '🎓 Стипендия из банка', storage: '📦 Плата за хранение', class: '🏆 Битва классов', rating_prize: '🏆 Приз за место в рейтинге' };
   const ecoGift = g => g ? `${g.i} ${esc(g.t)}${g.uniq ? ` <b>#${g.uniq.n}</b> <span class="eco-rar r-${g.uniq.rar.k}">${esc(g.uniq.rar.t)}</span>` : ''}` : '';
   /** Что произошло — одной строкой: событие, подарок, кому, причина. */
   function ecoWhat(e) {
@@ -1784,7 +1784,7 @@
       <tbody>${D.slice().reverse().map(x => `<tr><td>${ddmm(x.d)}</td><td class="num">+${x.in}</td><td class="num">−${x.out}</td><td class="num">${x.balance}</td>
         <td class="num">${x.n_gift}</td><td class="num">${x.n_upgrade}</td><td class="num">${x.n_market}</td><td class="num">${x.rate}</td></tr>`).join('')}</tbody></table></div></details>`;
     return `<div class="ch-grid">
-      ${chartBox('flow', 'Пришло и ушло по дням', 'Пришло — за опыт, бонусы за задания и варианты, начисления, стипендии и продажи; ушло — покупки, улучшения, снятия, плата за хранение и штрафы', flow,
+      ${chartBox('flow', 'Пришло и ушло по дням', 'Пришло — за опыт, бонусы за задания и варианты, начисления, призы за рейтинги, стипендии и продажи; ушло — покупки, улучшения, снятия, плата за хранение и штрафы', flow,
         keyHtml('c1', 'пришло') + keyHtml('c2', 'ушло'))}
       ${chartBox('bal', 'Монет на руках', 'Сумма кошельков ваших учеников к концу каждого дня', bal)}
       ${chartBox('gifts', 'Подарки по дням', 'Сколько куплено в магазине, улучшено до уникальных и продано на рынке', gifts,
@@ -2031,6 +2031,7 @@
         ${card('Куплено подарков', S.gifts.bought, `за 7 дней ${S.gifts.bought_week}, в подарок одноклассникам ${S.gifts.to_mates}`)}
         ${card('Монет на руках', S.coins.balance, `у ${S.coins.with_coins} из ${S.students} учеников`)}
         ${card('Потрачено монет', S.spent, 'на подарки и улучшения')}
+        ${card('Призы за рейтинги', S.ledger.rating_prize || 0, 'выплачено ученикам за личные рейтинги и лиги')}
         ${card('Заработано трудом', S.coins.mined + S.coins.task + S.coins.exam + (S.ledger.mcko || 0), `за опыт ${S.coins.mined}, бонусы за задания ${S.coins.task}, за варианты и самостоятельные ${S.coins.exam}, за МЦКО ${S.ledger.mcko || 0}`)}
         ${card('Курс сейчас', `1 ₿ = ${S.rate} XP`, `верно решают ${S.active}; обычно ${S.rate_base}, не дороже ${S.rate_max}`, S.rate > S.rate_base ? '#f57c00' : '')}
         ${card('Продано · сгорело', `${S.gifts.sold} · ${S.gifts.burned}`, `получено за продажи ${S.ledger.sell || 0} ₿`)}
@@ -2056,6 +2057,7 @@
         ${ecoFlowHtml('Откуда пришли монеты', [['⚒ За опыт (труд)', T.mined, null, 'Решённые задания: по курсу на момент заработка (обычно 1 ₿ за 10 XP)'],
           ['🧩 Бонусы за задания', T.task, null, 'За каждое впервые решённое задание — сверх опыта, чем сложнее, тем больше'],
           ['🎓 За варианты и самостоятельные', T.exam, null, 'Бонус по тестовому баллу: 40+ — 15 ₿, 60+ — 30, 80+ — 50, 90+ — 100; самостоятельная — так же, короткая — пропорционально'],
+          ['🏆 Призы за рейтинги', T.rating_prize || 0, W.rating_prize || 0],
           ['➕ Начислил учитель', T.grant, W.grant || 0], ['💰 Продажи подарков', T.sell, W.sell || 0],
           ['🏪 Продажи на рынке', T.mkt_in, W.msell || 0, `Одноклассник купил подарок: продавцу — цена минус комиссия рынка (сейчас ${pctFmt(E.fee)}, у выпавшего в 🎲 — 50%; уходит в банк)`],
           ['🎓 Стипендии из банка', T.stipend, W.stipend || 0, 'Когда денег у учеников мало, банк раз в неделю платит решившим 10+ заданий']])}
@@ -2134,7 +2136,7 @@
     const w = d.wallet;
     const wl = (k, v, cls) => `<span class="eco-w"><small>${k}</small><b class="${cls || ''}">${v}</b></span>`;
     $('#giftWallet').innerHTML = `<div class="eco-wallet">${wl('На счёте', w.balance + ' ₿')}${wl('За опыт', '+' + w.mined, 'eco-plus')}
-      ${wl('За задания', '+' + w.task, 'eco-plus')}${wl('За варианты', '+' + w.exam, 'eco-plus')}${w.mcko ? wl('За МЦКО', '+' + w.mcko, 'eco-plus') : ''}${wl('Начислено', '+' + w.grant, 'eco-plus')}${wl('Продажи', '+' + w.sell, 'eco-plus')}
+      ${wl('За задания', '+' + w.task, 'eco-plus')}${wl('За варианты', '+' + w.exam, 'eco-plus')}${w.mcko ? wl('За МЦКО', '+' + w.mcko, 'eco-plus') : ''}${w.rating_prize ? wl('Призы за рейтинги', '+' + w.rating_prize, 'eco-plus') : ''}${wl('Начислено', '+' + w.grant, 'eco-plus')}${wl('Продажи', '+' + w.sell, 'eco-plus')}
       ${wl('Рынок: продал', '+' + w.mkt_in, 'eco-plus')}${wl('Покупки', '−' + w.gift, 'eco-minus')}${wl('Рынок: купил', '−' + w.mkt_out, 'eco-minus')}
       ${wl('Улучшения', '−' + w.upgrade, 'eco-minus')}${wl('Снято', '−' + w.take, 'eco-minus')}${wl('Штрафы', '−' + w.fines, 'eco-minus')}</div>`;
     $('#giftHistory').innerHTML = `<h4 class="eco-h4">История изменений</h4>${ecoFeedHtml(d.feed, false)}`;

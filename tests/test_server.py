@@ -576,7 +576,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((g1["fire"], g1["day"]), (g0["fire"], g0["day"]))
         self.assertNotIn("dejavu", [a["id"] for a in g1["ach"]])            # «Дежавю» (решить одно задание трижды) убрано
         st, d = self.req("GET", "/api/leaderboard", token=tok)
-        me_row = next(r for r in d["boards"]["day"]["top"] if r["me"])          # рейтинг дня: опыт за сегодня и очки
+        me_row = next(r for r in d["boards"]["day"]["top"] if r["me"])          # рейтинг дня по очкам с полуночи МСК
         self.assertEqual((me_row["name"], me_row["xp"]), ("Подборкин П.", server.task_xp(server.APP.bank.tasks["b:6"]["n"], server.APP.bank.tasks["b:6"].get("r")) + 5))
         self.assertEqual(me_row["value"], round((me_row["xp"] + me_row["btc"]) / 2 * (1 - me_row["err"] / me_row["tasks"])))
         self.assertEqual((d["boards"]["day"]["me"]["xp"], d["boards"]["day"]["me"]["value"]), (me_row["xp"], me_row["value"]))
@@ -1206,17 +1206,17 @@ class ServerTest(unittest.TestCase):
     # ------------------------------------------------------------ соревнования
     def test_league_week_rollover(self):
         db = server.APP.db
-        prev = server.week_start() - 4 * 86400                           # середина прошлой недели
+        prev = server.ranking_rules.period_bounds("week", time.time())[0] - 4 * 86400  # середина прошлой недели лиг
         sids = []
         for i in range(16):                                               # 16 человек в серебряной лиге
             sid = db.x("INSERT INTO students(name,name_key,token,created,last_seen) VALUES(?,?,?,0,0)",
                        (f"Лигов{chr(1040 + i)} Л", f"лигов{i} л", f"tklg{i}"))
-            db.x("INSERT INTO leagues(student_id, league, week) VALUES(?,1,?)", (sid, server.week_key(prev)))
+            db.x("INSERT INTO leagues(student_id, league, week) VALUES(?,1,?)", (sid, server.ranking_rules.period_key("week", prev)))
             for k in range(i):                                            # i-й ученик решил i заданий
                 db.x("INSERT INTO attempts(student_id,ts,task_id,n,answers,correct,score) VALUES(?,?,?,?,?,?,?)",
                      (sid, prev + k, f"lg:{i}:{k}", 2, "[]", "1", 1.0))
             sids.append(sid)
-        db.setting("league_week", server.week_key(prev))
+        db.setting("league_week", server.ranking_rules.period_key("week", prev))
         server.league_rollover(db)
         got = {sid: db.q("SELECT league, result, result_place FROM leagues WHERE student_id=?", (sid,), one=True) for sid in sids}
         self.assertEqual([got[x]["league"] for x in sids], [0, 0, 0] + [1] * 8 + [2] * 5)   # трое вниз, из серебра — пятеро вверх
@@ -3573,14 +3573,19 @@ class ServerTest(unittest.TestCase):
             att(sids[0], 100 + k, 0.0)
         for k in range(7):
             att(sids[1], k, 1.0)
+        server._LB_PEOPLE.clear()  # New synthetic pupils and attempts were seeded directly into SQLite.
         da, db_ = (self.req("GET", "/api/leaderboard", token=t)[1]["boards"] for t in toks)   # своё место видно всегда
         a, b = da["day"]["me"], db_["day"]["me"]
         self.assertGreater(a["xp"], b["xp"])
         self.assertEqual((a["tasks"], a["err"], a["acc"]), (20, 10, 50))
         self.assertEqual((b["err"], b["acc"]), (0, 100))
-        self.assertLess(b["place"], a["place"])                                          # чистое решение — выше
-        self.assertEqual(a["value"], round((a["xp"] + a["btc"]) / 2 * 0.5))
-        self.assertLess(db_["league"]["me"]["place"], da["league"]["me"]["place"])       # и в лиге так же
+        for key in ("day", "week", "month", "league"):
+            with self.subTest(board=key):
+                more_xp, more_accurate = da[key]["me"], db_[key]["me"]
+                self.assertEqual(da[key]["metric"], "score")
+                self.assertGreater(more_xp["xp"], more_accurate["xp"])
+                self.assertEqual(more_xp["value"], round((more_xp["xp"] + more_xp["btc"]) / 2 * 0.5))
+                self.assertLess(more_accurate["place"], more_xp["place"])
 
     def test_gift_market_and_charts(self):
         db = server.APP.db

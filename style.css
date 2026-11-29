@@ -1073,6 +1073,12 @@ body:has(.py-dock:not([hidden])) .topbar .dots { display: none; }
 .lb-tabs button { flex: 1 1 auto; min-width: 70px; }
 .lb-badges { font-size: 13px; margin-left: 4px; white-space: nowrap; }
 .lb-legend { font-size: 12px; margin-top: 10px; }
+.lb-prizes { margin: 0 0 12px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.lb-prizes h3, .lb-prizes dd { margin: 0; font-size: 15px; font-weight: 800; }
+.lb-prizes dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0; }
+.lb-prizes dt, .lb-prizes p { color: var(--muted); font-size: 12.5px; }
+.lb-prizes dd { font-variant-numeric: tabular-nums; }
+.lb-prizes p { margin: 0; line-height: 1.5; }
 .lg-head { display: flex; gap: 12px; align-items: center; margin: 4px 0 10px; }
 .lg-icon { font-size: 34px; line-height: 1; }
 .lg-head b { font-size: 17px; }
@@ -1878,6 +1884,11 @@ table.sl-moves { display: block; max-width: 100%; overflow-x: auto; }
 .lg-switch button small { color: var(--muted); font-weight: 700; font-size: 11px; }
 .lg-switch button.on { border-color: var(--sel-border, #1cb0f6); background: var(--sel, rgba(28, 176, 246, .12)); }
 @media (max-width: 480px) { .lg-switch button { font-size: 11px; } }
+@media (max-width: 400px) {
+  .lg-switch { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lg-switch button { display: grid; grid-template-columns: auto 1fr; justify-items: start; column-gap: 6px; padding: 5px 8px; }
+  .lg-switch button span { grid-row: span 2; }
+}
 
 /* слайд «реши сам»: решение и ответ открываются по кнопке */
 .sl-solcol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -4929,6 +4940,8 @@ body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .brand-by b { fon
 body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .lb-tabs button { font-weight: 600; }
 body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .lb-place { font-weight: 600; }
 body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .rank-btn b { font-weight: 600; }
+body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .lb-prizes h3,
+body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .lb-prizes dd { font-weight: 600; }
 body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .cl-row .num { font-weight: 600; }
 body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .comp-card.alert .mode-sub { font-weight: 600; }
 body:not(.hub-on) :is(#trainer:not(:has(.tour-page)), #pyDock) .lp-av { background-image: none; background-color: var(--c1); }

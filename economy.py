@@ -36,7 +36,7 @@ class Rejected(Exception):
     pass
 
 
-def atomic_response(handler, db, run, before_send=None, after_rollback=None):
+def atomic_response(handler, db, run, before_send=None, after_rollback=None, before_transaction=None):
     # Send HTTP success only AFTER durable commit. A disconnect cannot undo a sale.
     send = handler.send_json
     response = []
@@ -45,6 +45,8 @@ def atomic_response(handler, db, run, before_send=None, after_rollback=None):
     handler.send_json = capture
     try:
         with db.lock:
+            if before_transaction:
+                before_transaction(db)
             try:
                 with db.transaction():
                     run()

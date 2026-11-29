@@ -137,7 +137,8 @@
     const w = $('#forecastBody .lb-wrap');
     if (open && isOpen() && LB) {
       const on = w.querySelector('.lb-tabs .on');
-      w.outerHTML = boardsHtml(LB, on ? on.dataset.lbtab : 'league');
+      const selectedLeague = w.querySelector('[data-lgview].on');
+      w.outerHTML = boardsHtml(LB, on ? on.dataset.lbtab : 'league', selectedLeague ? +selectedLeague.dataset.lgview : null);
     }
   }
   /** Учитель ответил в техподдержке: точка на кнопке, уведомление; открытые темы обновляем с сохранением черновика. */
