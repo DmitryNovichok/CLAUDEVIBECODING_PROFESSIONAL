@@ -475,7 +475,7 @@
       else if (st.v === 'course') openCourse();
       else if (st.v === 'lab13') openLabAssignment(st.id);
       else if (st.v === 'lab') openLab(st.tab);
-      else if (st.v === 'asgpage') openAsgPage();
+      else if (st.v === 'asgpage') openAsgPage(st.id, st.tab);
       else if (st.v === 'mcko') openMcko();
       else if (st.v === 'ardgate') openArdGate();
       else if (st.v === 'im') openIm();

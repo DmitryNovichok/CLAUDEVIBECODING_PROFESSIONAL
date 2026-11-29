@@ -22,7 +22,7 @@ test('drawings stay with the pupil and the work after reload', async ({browser, 
     async function openTask(assignment) {
       await page.goto(fixture.origin);
       if (assignment) {
-        await page.locator('[data-tile-key="asg"]').click();
+        await page.locator('[data-step-key="asg"] button').click();
         await page.locator('[data-assignment="' + assignment + '"] [data-asg]').click();
       } else await page.locator('[data-hub-n="5"]').click();
       await expect(page.locator('#cond')).toContainText('Пять');

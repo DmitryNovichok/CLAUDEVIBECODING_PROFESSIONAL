@@ -28,7 +28,7 @@ async function openOrdinary(page, number = 5) {
 
 async function openAssignment(page, id, start = false) {
   await page.goto(fixture.origin);
-  await page.locator('[data-tile-key="asg"]').click();
+  await page.locator('[data-step-key="asg"] button').click();
   await page.locator('[data-assignment="' + id + '"] [data-asg]').click();
   if (start) await page.locator('#wkStart').click();
   await expect(page.locator('#cond')).toContainText('Пять');
@@ -228,7 +228,7 @@ test('practice navigation keeps first-try, second-try, pending and incorrect ans
     const home = await issue('home', 'Новая домашняя с теми же задачами');
     async function open(target, id, closed = false) {
       await target.goto(fixture.origin);
-      await target.locator('[data-tile-key="asg"]').click();
+      await target.locator('[data-step-key="asg"] button').click();
       if (closed) await target.locator('[data-asg-tab="done"]').click();
       await target.locator('[data-assignment="' + id + '"] [data-asg]').click();
       await expect(target.locator('#pkNav [data-pk-go]')).toHaveCount(4);

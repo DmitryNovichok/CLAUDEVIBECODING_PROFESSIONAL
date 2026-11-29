@@ -543,10 +543,10 @@
     return ['weak', e.x ? 'ошибка · вариант' : 'ошибка'];
   }
 
-  async function openReview(id, from) {
+  async function openReview(id) {
     let d;
     try { d = await api('asg/review?id=' + id); } catch (e) { netError(e); return; }
-    const back = `<button type="button" class="btn ghost" data-review-back="${from || ''}">← Назад</button>`;
+    const back = `<button type="button" class="btn ghost" data-review-back>← Назад</button>`;
     if (d.locked) {
       $('#forecastBody').innerHTML = `${back}<h2 class="fm-title">Разбор: «${esc(d.title)}»</h2><p class="fm-note">${esc(d.locked)}</p>`;
       $('#forecastModal').hidden = false;
@@ -570,9 +570,9 @@
   }
   document.addEventListener('click', e => {
     const rv = e.target.closest('[data-review]');
-    if (rv) { openReview(+rv.dataset.review, rv.dataset.from || ''); return; }
+    if (rv) { openReview(+rv.dataset.review); return; }
     const bk = e.target.closest('[data-review-back]');
-    if (bk) { if (bk.dataset.reviewBack === 'asg') openAssignments(); else closeForecast(); }
+    if (bk) closeForecast();
   });
 
   /** История заданий — страница в основной области (как подборки и варианты), а не всплывающее окно. */

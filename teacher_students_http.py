@@ -497,6 +497,7 @@ class TeacherStudentsHandlers:
                 sid = db.x("""INSERT INTO students(id,name, name_key, token, created, last_seen, pw, teacher_id, class_id, login)
                               VALUES((SELECT last_id+1 FROM student_id_sequence WHERE singleton=1),?,?,?,?,?,?,?,?,?)""", (pretty, key, secrets.token_urlsafe(24), now, now, hash_pw(pw), self.T["id"], cid, login))
                 out.append({"name": pretty, "status": "new", "id": sid, "password": pw, "login": login})
+            services.live.send([row["id"] for row in out if row["status"] == "mine"], "asg")
             return self.send_json({"rows": out})
 
         if path == "/api/admin/student/newpw" and method == "POST":
@@ -529,6 +530,7 @@ class TeacherStudentsHandlers:
             if not db.q("SELECT 1 FROM teachers WHERE id=?", (tid,), one=True) or not self.sees_student(sid):
                 return self.err(404, "не найдено")
             db.x("UPDATE students SET teacher_id=?, class_id=NULL WHERE id=?", (tid, sid))
+            services.live.send([sid], "asg")
             return self.send_json({"ok": True})
 
         return self.err(404, "нет такого метода")

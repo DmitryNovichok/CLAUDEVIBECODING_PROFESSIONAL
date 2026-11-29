@@ -1,7 +1,11 @@
   // ------------------------------------------------------------ задания от учителя
   let ASG = [], ASG_IN_CLASS = false;
   let ASG_ERROR = false, asgLoadVersion = 0;
-  function resetAssignments() { backStack.length = 0; ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false; ++asgLoadVersion; }
+  let asgTab = 'active', asgTarget = null, asgPageLoading = false;
+  function resetAssignments() {
+    backStack.length = 0; ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false;
+    asgTarget = null; asgTab = 'active'; asgPageLoading = false; ++asgLoadVersion;
+  }
   const fmtDay = ms => { const d = new Date(ms); return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`; };
   function asgOf(id) { return ASG.find(a => a.id === id) || (COURSE_OK && courseSet(id)) || null; }
   /** Нерешённые задания подборки: по данным сервера и по ответам, данным уже на этой странице. */
@@ -40,21 +44,23 @@
     const tomorrow = new Date(now); tomorrow.setDate(now.getDate() + 1);
     return due.toDateString() === tomorrow.toDateString() ? '<span class="ap-due-badge">Сдать завтра</span>' : '';
   }
-  let asgTab = 'active';
   async function loadAssignments() {
     if (!SERVER) return;
     const request = ++asgLoadVersion, sid = student?.sid;
     try {
       const d = await api('assignments');
       if (request !== asgLoadVersion || student?.sid !== sid) return;
-      ASG = (d.assignments || []).concat(ASG.filter(a => a.duel || a.course));
+      if (!Array.isArray(d.assignments)) throw new Error('Не получен список заданий');
+      ASG = d.assignments.concat(ASG.filter(a => a.duel || a.course));
       ASG_IN_CLASS = !!d.in_class;
       ASG_ERROR = false;
+      asgPageLoading = false;
     } catch (e) {
       if (request !== asgLoadVersion || student?.sid !== sid) return;
-      if (e.status === 401) throw e;
+      asgPageLoading = false;
       ASG_ERROR = true;                    // ошибка связи не означает, что учитель удалил работы
       renderAsgCard(); renderAsgPage(); hubRefresh();
+      if (e.status === 401) throw e;
       return;
     }
     renderAsgCard();
@@ -90,11 +96,26 @@
     writeJSON(key, seen);
     say.slice(0, 3).forEach((t, i) => setTimeout(() => { if (pageKind !== 'asg') toast(t, 6000); }, 1200 + i * 6200));
   }
+  // Класс назначает учитель, в том числе ученику, который зарегистрировался сам.
+  function isClassPupil() { return !!(SERVER && student && !TEACHER && ASG_IN_CLASS); }
   function renderAsgCard() {
     const card = $('#asgCard');
-    if (!card) return;
-    const own = ASG.filter(a => !a.duel && !a.course);
-    card.hidden = !own.length && !ASG_IN_CLASS && !ASG_ERROR;
+    if (card) card.hidden = !isClassPupil();
+    renderMobileNav();
+  }
+  function asgIsNew(a) {
+    return !asgFinished(a) && !a.started && !a.score?.tried && !a.done?.length && !a.pending?.length
+      && prefs.seenAssignments?.[a.id] !== a.created;
+  }
+  function markAssignmentsSeen(visible) {
+    const fresh = visible.filter(asgIsNew);
+    if (!fresh.length) return;
+    const seen = prefs.seenAssignments || {};
+    // Храним только текущие выдачи. При повторной выдаче того же ID меняется created.
+    prefs.seenAssignments = Object.fromEntries(ASG.filter(a => !a.duel && !a.course && !asgFinished(a) && seen[a.id] === a.created)
+      .map(a => [a.id, a.created]));
+    for (const a of fresh) prefs.seenAssignments[a.id] = a.created;
+    savePrefs();
   }
   const KINDS = { self: ['📝', 'Самостоятельная'], practice: ['🛠', 'Практическая'], home: ['🏠', 'Домашняя работа'] };
   function asgIcon(a) {
@@ -108,60 +129,88 @@
   /** Подборка только для этого ученика (выдана учителем лично или собрана по его ошибкам) — зелёная надпись. */
   const persTag = a => a.personal ? '<span class="pers-tag">Персональная подборка</span>' : '';
   /** Страница «Задания от учителя» в основной области (как «Курс»): карточки текущих и пройденных подборок. */
-  function openAsgPage() {
+  function openAsgPage(id = null, tab = 'active') {
     if (!leaveExam()) return;
     if (isNarrow()) setSideOpen(false);
     abandonCurrent();
     courseShown = true;
     pageKind = 'asg';
     cur = null;
-    navPush({ v: 'asgpage' });
-    renderAsgPage();
+    asgTab = tab;
+    asgTarget = id;
+    navPush(id ? { v: 'asgpage', id } : tab === 'done' ? { v: 'asgpage', tab } : { v: 'asgpage' });
+    refreshAsgPage();
     renderSidebar();
     window.scrollTo(0, 0);
+  }
+  function refreshAsgPage() {
+    asgPageLoading = true;
+    renderAsgPage();
+    loadAssignments().catch(() => {}); // loadAssignments показывает ошибку и кнопку повтора
+  }
+  function assignmentCard(a) {
+    if (a.kind === 'lab13') return labAssignmentCard(a);
+    if (!a.strict) return practiceCard(a);
+    const n = (a.done || []).length, total = a.tasks.length, r = a.result;
+    const nums = [...new Set(a.tasks.map(id => (byId.get(id) || {}).n).filter(Boolean))].sort((x, y) => x - y);
+    const late = a.due && a.due * 1000 < Date.now() && !r;
+    const state = r ? `оценка <b>${r.grade}</b> · ${r.pct}% · верно ${r.ok} из ${r.total}${r.xp ? ` · +${r.xp} XP` : ''}`
+      : a.closed ? (a.due && a.closed_at >= a.due ? 'срок прошёл — <b class="ap-late">не сдана</b>' : 'завершена учителем')
+        : a.started ? `идёт · сдано ${n} из ${total}` : 'ещё не начата';
+    const btns = r ? `<button type="button" class="btn" data-asg="${a.id}">Результат</button><button type="button" class="btn" data-review="${a.id}">Разбор</button>`
+      : a.closed ? '' : `<button type="button" class="btn primary" data-asg="${a.id}">${a.started ? 'Продолжить' : 'Начать'}</button>`;
+    return `<div data-assignment="${a.id}" class="ap-card${r || a.closed ? ' done' : ''}${a.started && !r ? ' going' : ''}${late ? ' late' : ''}">
+      <div class="ap-main">
+        <div class="ap-top"><span class="ap-ico">${r ? '✓' : a.closed ? '—' : asgIcon(a)}</span><div><span class="ap-kind">${kindOf(a)[1]}</span>${persTag(a)}${asgDueBadge(a)}<b>${esc(a.title)}</b>
+          <small>${total} ${plural(total, 'задание', 'задания', 'заданий')}${nums.length ? ` · №${nums.map(numLabel).join(', ')}` : ''}</small></div></div>
+        <div class="ap-state">${state}</div>
+        ${r || !n ? '' : `<i class="xp-bar"><b style="width:${pct(n / total)}%"></b></i>`}</div>
+      ${apDates(a, a.finished, !!(r || a.closed))}
+      <div class="ap-btns">${btns}</div></div>`;
   }
   function renderAsgPage() {
     if (!courseShown || pageKind !== 'asg') return;
     const list = ASG.filter(a => !a.duel && !a.course);
-    const isDone = asgFinished;
-    const active = list.filter(a => !isDone(a)).sort(asgOrder), done = list.filter(isDone).sort((a, b) => (b.finished || b.closed || b.created || 0) - (a.finished || a.closed || a.created || 0));
-    const left = active.reduce((n, a) => n + asgRemaining(a), 0);
-    const card = a => {
-      if (a.kind === 'lab13') return labAssignmentCard(a);
-      if (!a.strict) return practiceCard(a);
-      const n = (a.done || []).length, total = a.tasks.length, r = a.result;
-      const nums = [...new Set(a.tasks.map(id => (byId.get(id) || {}).n).filter(Boolean))].sort((x, y) => x - y);
-      const late = a.due && a.due * 1000 < Date.now() && !r;
-      const state = r ? `оценка <b>${r.grade}</b> · ${r.pct}% · верно ${r.ok} из ${r.total}${r.xp ? ` · +${r.xp} XP` : ''}`
-        : a.closed ? (a.due && a.closed >= a.due ? 'срок прошёл — <b class="ap-late">не сдана</b>' : 'завершена учителем')
-          : a.started ? `идёт · сдано ${n} из ${total}` : 'ещё не начата';
-      const btns = r ? `<button type="button" class="btn" data-asg="${a.id}">Результат</button><button type="button" class="btn" data-review="${a.id}">Разбор</button>`
-        : a.closed ? '' : `<button type="button" class="btn primary" data-asg="${a.id}">${a.started ? 'Продолжить' : 'Начать'}</button>`;
-      return `<div data-assignment="${a.id}" class="ap-card${r || a.closed ? ' done' : ''}${a.started && !r ? ' going' : ''}${late ? ' late' : ''}">
-        <div class="ap-main">
-          <div class="ap-top"><span class="ap-ico">${r ? '✓' : a.closed ? '—' : asgIcon(a)}</span><div><span class="ap-kind">${kindOf(a)[1]}</span>${persTag(a)}${asgDueBadge(a)}<b>${esc(a.title)}</b>
-            <small>${total} ${plural(total, 'задание', 'задания', 'заданий')}${nums.length ? ` · №${nums.map(numLabel).join(', ')}` : ''}</small></div></div>
-          <div class="ap-state">${state}</div>
-          ${r || !n ? '' : `<i class="xp-bar"><b style="width:${pct(n / total)}%"></b></i>`}</div>
-        ${apDates(a, a.finished, !!(r || a.closed))}
-        <div class="ap-btns">${btns}</div></div>`;
-    };
     $('#scopeInfo').innerHTML = '<span class="scope-title">Задания от учителя</span>';
     document.body.classList.add('asg-wide');
-    const visible = asgTab === 'done' ? done : active;
-    trainerEl.innerHTML = `<div class="course asg-page">
-      <header class="ap-heading"><h2>От учителя</h2><p>${active.length} ${plural(active.length, 'работа', 'работы', 'работ')} · осталось ${left} ${plural(left, 'задание', 'задания', 'заданий')}</p></header>
-      ${ASG_ERROR ? '<p class="fm-note" role="status">Не удалось обновить задания. Показан последний загруженный список. <button type="button" class="btn" data-asg-reload>Повторить загрузку</button></p>' : ''}
-      <div class="ap-tabs" aria-label="Статус работ">
-        <button type="button" data-asg-tab="active" aria-pressed="${asgTab === 'active'}" class="${asgTab === 'active' ? 'on' : ''}">Текущие ${active.length}</button>
-        <button type="button" data-asg-tab="done" aria-pressed="${asgTab === 'done'}" class="${asgTab === 'done' ? 'on' : ''}">Завершённые ${done.length}</button></div>
-      ${visible.length ? `<div class="ap-grid">${visible.map(card).join('')}</div>` : ASG_ERROR ? '' : `<p class="fm-note ap-empty">${asgTab === 'done' ? 'Завершённых работ пока нет.' : 'Новых работ нет. Когда учитель выдаст подборку, она появится здесь.'}</p>`}
-      <details class="ap-help"><summary>Как проверяются работы?</summary><p>Самостоятельная — проверка после сдачи, ответ можно изменить один раз. В практической и домашней работе результат виден сразу, оценка ставится по попыткам.</p></details>
-    </div>`;
+    const retry = '<button type="button" class="btn" data-asg-reload>Повторить загрузку</button>';
+    if (asgTarget) {
+      const target = list.find(a => a.id === asgTarget);
+      let content;
+      if (asgPageLoading) content = '<p class="fm-note" role="status">Загружаем подборку…</p>';
+      else if (ASG_ERROR) content = `<p class="fm-note" role="alert">Не удалось загрузить подборку. ${retry}</p>`;
+      else if (!target) content = '<p class="fm-note" role="status">Эта подборка больше недоступна твоему аккаунту.</p>';
+      else {
+        content = assignmentCard(target);
+        markAssignmentsSeen([target]);
+      }
+      trainerEl.innerHTML = `<div class="course asg-page"><header class="ap-heading"><h2>Подборка от учителя</h2></header>
+        ${content}<button type="button" class="btn ghost" data-asg-all="${target && asgFinished(target) ? 'done' : 'active'}">Все задания от учителя</button></div>`;
+    } else {
+      const active = list.filter(a => !asgFinished(a)).sort(asgOrder);
+      const endedAt = a => a.finished || a.closed_at || a.closed || a.created || 0;
+      const done = list.filter(asgFinished).sort((a, b) => endedAt(b) - endedAt(a));
+      const left = active.reduce((n, a) => n + asgRemaining(a), 0);
+      const visible = asgTab === 'done' ? done : active;
+      const loading = asgPageLoading && !list.length;
+      const totals = loading || (ASG_ERROR && !list.length) ? '' : `<p>${active.length} ${plural(active.length, 'работа', 'работы', 'работ')} · осталось ${left} ${plural(left, 'задание', 'задания', 'заданий')}</p>`;
+      trainerEl.innerHTML = `<div class="course asg-page">
+        <header class="ap-heading"><h2>От учителя</h2>${totals}</header>
+        ${ASG_ERROR && !asgPageLoading ? `<p class="fm-note" role="alert">Не удалось обновить задания. ${list.length ? 'Показан последний загруженный список.' : ''} ${retry}</p>` : ''}
+        <div class="ap-tabs" aria-label="Статус работ">
+          <button type="button" data-asg-tab="active" aria-pressed="${asgTab === 'active'}" class="${asgTab === 'active' ? 'on' : ''}">Текущие ${active.length}</button>
+          <button type="button" data-asg-tab="done" aria-pressed="${asgTab === 'done'}" class="${asgTab === 'done' ? 'on' : ''}">Завершённые ${done.length}</button></div>
+        ${visible.length ? `<div class="ap-grid">${visible.map(assignmentCard).join('')}</div>` : loading ? '<p class="fm-note" role="status">Загружаем задания…</p>' : ASG_ERROR ? '' : `<p class="fm-note ap-empty">${asgTab === 'done' ? 'Завершённых работ пока нет.' : 'Новых работ нет. Когда учитель выдаст подборку, она появится здесь.'}</p>`}
+        <details class="ap-help"><summary>Как проверяются работы?</summary><p>Самостоятельная — проверка после сдачи, ответ можно изменить один раз. В практической и домашней работе результат виден сразу, оценка ставится по попыткам.</p></details>
+      </div>`;
+      if (!asgPageLoading && !ASG_ERROR) markAssignmentsSeen(visible);
+    }
     renderMobileNav();
   }
   trainerEl.addEventListener('click', e => {
-    if (e.target.closest('[data-asg-reload]')) { loadAssignments(); return; }
+    if (e.target.closest('[data-asg-reload]')) { refreshAsgPage(); return; }
+    const all = e.target.closest('[data-asg-all]');
+    if (all) { openAsgPage(null, all.dataset.asgAll); return; }
     const tab = e.target.closest('[data-asg-tab]');
     if (!tab) return;
     asgTab = tab.dataset.asgTab === 'done' ? 'done' : 'active';
@@ -222,39 +271,7 @@
     loadAssignments().catch(() => {});
   }
   function returnToLabAssignments(done) {
-    asgTab = done ? 'done' : 'active';
-    openAsgPage();
-    loadAssignments().catch(() => {});
-  }
-  function openAssignments() {
-    const list = ASG.filter(a => !a.duel && !a.course);
-    const isDone = asgFinished;
-    const active = list.filter(a => !isDone(a)).sort(asgOrder), done = list.filter(isDone).sort((a, b) => (b.finished || b.closed || b.created || 0) - (a.finished || a.closed || a.created || 0));
-    const doneRows = done.map(a => {
-      if (a.kind === 'lab13') return labAssignmentCard(a);
-      if (!a.strict) return practiceCard(a);
-      const r = a.result;
-      return `<div class="asg-row done">
-        <div><h3>✓ ${esc(a.title)}</h3><div class="asg-meta">${r ? `оценка <b>${r.grade}</b> · ${r.pct}% · верно ${r.ok} из ${r.total}${r.xp ? ` · +${r.xp} XP` : ''}` : 'завершена учителем — не начата'}</div></div>
-        <span class="asg-btns">${r ? `<button type="button" class="btn" data-asg="${a.id}">Результат</button>
-          <button type="button" class="btn" data-review="${a.id}" data-from="asg">Разбор</button>` : ''}</span></div>`;
-    }).join('');
-    const rows = active.map(a => {
-      if (a.kind === 'lab13') return labAssignmentCard(a);
-      if (a.strict) return wkRowHtml(a);
-      const left = asgLeft(a).length, total = a.tasks.length;
-      const late = a.due && a.due * 1000 < Date.now() && left;
-      return `<div class="asg-row">
-        <div><h3>${esc(a.title)}</h3><div class="asg-meta">${total - left} из ${total} решено${a.due ? ` · <span class="${late ? 'chip weak' : ''}">срок до ${fmtDay(a.due * 1000)}</span>` : ''}</div></div>
-        <button type="button" class="btn ${left ? 'primary' : ''}" data-asg="${a.id}">${left ? 'Решать' : 'Повторить'}</button>
-        <i class="xp-bar"><b style="width:${pct((total - left) / total)}%"></b></i></div>`;
-    }).join('');
-    $('#forecastBody').innerHTML = `<h2 class="fm-title" id="asgWin">Задания от учителя</h2>
-      <p class="fm-note">Подборки, которые учитель выдал твоему классу. Новые появляются здесь сами.</p>
-      <h3 class="fm-sub">Сейчас</h3>
-      ${rows || '<p class="fm-note">Новых подборок нет — когда учитель выдаст, они появятся здесь.</p>'}
-      ${doneRows ? `<h3 class="fm-sub">Пройденные</h3>${doneRows}` : ''}`;
-    $('#forecastModal').hidden = false;
+    openAsgPage(null, done ? 'done' : 'active');
   }
   let asgCelebrated = new Set();
   function asgAfterAnswer() {
@@ -376,18 +393,7 @@
   document.addEventListener('keyup', e => { if (e.key === 'PrintScreen') shotAttempt(); }, true);
 
   $('#lvlCard').addEventListener('click', () => { if (isNarrow()) setSideOpen(false); openGame(); });
-  $('#asgCard').addEventListener('click', () => {
-    openAsgPage();
-    loadAssignments().then(renderAsgPage).catch(() => {});
-  });
-  $('#forecastBody').addEventListener('click', e => {
-    const b = e.target.closest('[data-asg]');
-    if (!b) return;
-    $('#forecastModal').hidden = true;
-    const a = asgOf(+b.dataset.asg);
-    if (a && a.strict) { wkOpen(a); return; }
-    setScope('asg', +b.dataset.asg);
-  });
+  $('#asgCard').addEventListener('click', () => openAsgPage());
 
   // ------------------------------------------------------------ самостоятельная от учителя
   // Ответ на задание сдаётся один раз и не проверяется до конца; итог и оценка — после «Завершить».
@@ -400,16 +406,6 @@
   function wkApply(a, r) {
     if (!r) return;
     ['started', 'finished', 'closed', 'done', 'answered', 'mine', 'changed', 'result', 'items', 'grading'].forEach(k => { if (k in r) a[k] = r[k]; });
-  }
-  function wkRowHtml(a) {
-    const n = (a.done || []).length, total = a.tasks.length;
-    const res = a.result;
-    const state = res ? `сдана · оценка <b>${res.grade}</b> (${res.pct}%)` : a.closed ? 'завершена учителем' : a.started ? `идёт · сдано ${n} из ${total}` : 'ещё не начата';
-    const btn = res ? 'Результат' : a.closed ? '' : a.started ? 'Продолжить' : 'Начать';
-    return `<div class="asg-row">
-      <div><h3>📝 ${esc(a.title)}</h3><div class="asg-meta">Самостоятельная · ${total} ${plural(total, 'задание', 'задания', 'заданий')} · ${state}${a.due ? ` · срок до ${fmtDay(a.due * 1000)}` : ''}</div></div>
-      ${btn ? `<button type="button" class="btn ${res ? '' : 'primary'}" data-asg="${a.id}">${btn}</button>` : '<span></span>'}
-      <i class="xp-bar"><b style="width:${pct(n / total)}%"></b></i></div>`;
   }
   function wkOpen(a) {
     if (a.result || a.closed) { wkEnter(a); return; }
@@ -762,7 +758,7 @@
           ${res.xp ? `<div>Опыт: <b>+${res.xp} XP</b></div>` : ''}
           ${res.forced ? '<div>Самостоятельную завершил учитель.</div>' : ''}
         </div></div>
-      <p class="fm-note">Разбор с правильными ответами и решениями — кнопкой ниже и в окне «Задания от учителя» (раздел «Пройденные»): он откроется, когда самостоятельная закончится для всех. Задания самостоятельной теперь можно решать в тренировке.</p>
+      <p class="fm-note">Разбор с правильными ответами и решениями — кнопкой ниже и в разделе «Задания от учителя» на вкладке «Завершённые»: он откроется, когда самостоятельная закончится для всех. Задания самостоятельной теперь можно решать в тренировке.</p>
       <div class="fm-table-wrap"><table class="fm-table ex-table"><thead><tr><th>#</th><th>Номер</th><th>Твой ответ</th><th>Итог</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
       <div class="actions"><button type="button" class="btn primary" id="wkBack">Продолжить тренировку →</button>
