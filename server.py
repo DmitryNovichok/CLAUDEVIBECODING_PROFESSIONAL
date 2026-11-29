@@ -77,6 +77,7 @@ import buglab_merge
 import buglab_verifier
 import mcko
 import bank_delivery
+import pupil_task_codes
 import download_delivery
 import http_security
 from learning_content import course_guide, course_coverage
@@ -1364,6 +1365,7 @@ class Bank:
         self.secret = (secret or secrets.token_hex(16)).encode()
         self.pub_of = {}
         self.real_of = {}
+        self.codes = pupil_task_codes.PupilTaskCodes(self.secret)
         self.files = {}            # безликая ссылка -> (ссылка из банка, файл внутри zip или None)
         self.zipped = set()
         self.broken = []
@@ -1389,7 +1391,12 @@ class Bank:
         self.fam = {}              # настоящий id → «семейство»: то же условие с другими числами (варианты, копии в разных банках)
 
     def pid(self, real):
-        """Открытый код задания для страницы ученика."""
+        old = self.stored_pid(real)
+        sid = pupil_task_codes.viewer.get()
+        return old if sid is None else self.codes.code(sid, old)
+
+    def stored_pid(self, real):
+        """Стабильная ссылка банка для хранения и учительского журнала."""
         p = self.pub_of.get(real)
         if p is None:
             p = "t" + hmac.new(self.secret, str(real).encode("utf-8"), hashlib.sha256).hexdigest()[:14]
@@ -1398,11 +1405,18 @@ class Bank:
         return p
 
     def real(self, pub):
-        """Настоящий id по открытому коду (настоящий id тоже принимается)."""
+        """Проверка внешней ссылки в контексте текущего ученика."""
         pub = str(pub or "")
-        if pub in self.real_of:
-            return self.real_of[pub]
-        return pub if pub in self.tasks else None
+        sid = pupil_task_codes.viewer.get()
+        if sid is not None:
+            if len(pub) == 25 and pub.startswith("p"):
+                old = self.codes.reverse(sid).get(pub)
+                return self.real_of.get(old)
+            return None
+        return self.stored_real(pub)
+
+    def stored_real(self, ref):
+        return self.real_of.get(ref) or (ref if ref in self.tasks else None)
 
     # ---------- картинки и файлы заданий для ученика
     def ref_path(self, href):
@@ -1682,7 +1696,7 @@ class Bank:
                 self.tasks[t["id"]] = t
                 # без ответа, решения и всего, что ведёт к ответу: ссылки на источник, видеоразбора, настоящего id
                 p = {k: v for k, v in t.items() if k not in ("ans", "sol", "parts", "link", "video")}
-                p["id"] = self.pid(t["id"])
+                p["id"] = self.stored_pid(t["id"])
                 if t["id"] in self.sn:
                     p["sn"] = self.sn[t["id"]]
                 if t["id"] in self.fam:
@@ -1701,7 +1715,7 @@ class Bank:
                         full.update(part)
                         full["group"] = t["id"]
                         self.tasks[part["id"]] = full
-                        p["parts"].append({"id": self.pid(part["id"]), "n": part["n"], "sh": shape_of(part.get("ans", ""))})
+                        p["parts"].append({"id": self.stored_pid(part["id"]), "n": part["n"], "sh": shape_of(part.get("ans", ""))})
                 else:
                     p["sh"] = shape_of(t.get("ans", ""), t.get("n"))
                     if t.get("sol"):
@@ -1717,6 +1731,7 @@ class Bank:
             self.public_raw = raw
             self.public_gz = gzip.compress(raw, 6)
             self.etag = '"%s"' % hashlib.md5(raw).hexdigest()[:16]   # меняется при любом изменении банка или его обработки
+            self.codes = pupil_task_codes.PupilTaskCodes(self.secret, self.real_of, raw, self.etag)
             self.mtime = mt
             self.extra_mtime = xmt
             print(f"[банк] загружено заданий: {len(pub_tasks)}", flush=True)
@@ -2586,6 +2601,7 @@ class App:
     def __init__(self):
         self.db = DB(DB_PATH)
         self.delivery = bank_delivery.BankDelivery(self.db)
+        pupil_task_codes.prepare_upgrade(self.db, denied_fingerprint="b23290806a1aa016d08afad106987ca2ebad6c04e2ef1ee7f81f87f047aeb782")
         self.downloads = download_delivery.DownloadDelivery(self.db)
         secret = self.db.setting("id_secret")
         if not secret:
@@ -2956,6 +2972,14 @@ class Handler(LearningProgressHTTPHandlers, TeacherStudentsHandlers, TeacherWork
     server_version = "EGETrainer/1.0"
     protocol_version = "HTTP/1.1"
     timeout = 60                      # медленный клиент не держит поток вечно
+
+    def handle_one_request(self):
+        # A keep-alive connection may serve another pupil or the teacher's panel next.
+        scope = pupil_task_codes.viewer.set(None)
+        try:
+            return super().handle_one_request()
+        finally:
+            pupil_task_codes.viewer.reset(scope)
 
     def log_message(self, fmt, *args):
         pass
@@ -3711,6 +3735,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
         ip = self.client_ip()
         s, sess = student_by_token(APP.db, tok, ip)
         self.sess, self.tok = sess, (tok if s else None)
+        pupil_task_codes.viewer.set(s["id"] if s else None)
         if s:
             now = time.time()
             was = _SEEN.get(s["id"])
@@ -3818,6 +3843,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 "repeat_since": 0}
 
     def me_payload(self, s):
+        pupil_task_codes.viewer.set(s["id"])
         def load(v, default):
             try:
                 return json.loads(v) if v else default
@@ -3833,7 +3859,10 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 prefs["notes"] = {conv(k): v for k, v in prefs["notes"].items()}
             if isinstance(prefs.get("skip"), dict):         # пропущенные задания: {id: когда}
                 prefs["skip"] = {conv(k): v for k, v in prefs["skip"].items()}
-        return {"sid": s["id"], "name": s["name"], "token": getattr(self, "tok", None) or s["token"], "prefs": prefs,
+        old_refs = None
+        if self.headers.get("X-Task-Code-Migration") == "1" and APP.bank.ensure():
+            old_refs = pupil_task_codes.legacy_references(APP.db, APP.bank, s["id"])
+        return {"old_task_refs": old_refs, "sid": s["id"], "name": s["name"], "token": getattr(self, "tok", None) or s["token"], "prefs": prefs,
                 "shared": bool(getattr(self, "sess", None) and self.sess["shared"]),
                 "fc": load(s["fc"], []), "rules": self.rules(s), "has_password": bool(s["pw"]),
                 "game": game_summary(APP.db, s["id"]), "class_id": s["class_id"], "course": course_open(s), "pyc": pyc_access(s), "lab": lab_access(APP.db, s), "lab_pw": bool(APP.db.setting("lab_pw")),
@@ -4793,14 +4822,22 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             prefs = data.get("prefs")
             if isinstance(prefs, dict):
                 APP.bank.ensure()
-                back = lambda i: APP.bank.real(i) or i
+                # An older tab can still autosave immediately after deployment.
+                # Reject its stale references before replacing any existing settings.
+                def task_keys(field):
+                    obj = prefs.get(field)
+                    return obj if isinstance(obj, (dict, list)) else ()
+                if any(isinstance(k, str) and k in APP.bank.real_of
+                       for field in ("fav", "notes", "skip") for k in task_keys(field)):
+                    return self.err(409, "Обновите страницу, чтобы сохранить настройки заданий.")
+                back = APP.bank.real
                 if isinstance(prefs.get("fav"), list):
-                    prefs["fav"] = [back(i) for i in prefs["fav"] if isinstance(i, str)][:2000]
+                    prefs["fav"] = [tid for i in prefs["fav"][:2000] if (tid := back(i))]
                 if isinstance(prefs.get("notes"), dict):
-                    prefs["notes"] = {back(k): v for k, v in prefs["notes"].items()}
+                    prefs["notes"] = {tid: v for k, v in prefs["notes"].items() if (tid := back(k))}
                 if isinstance(prefs.get("skip"), dict):
-                    prefs["skip"] = {back(k): v for k, v in list(prefs["skip"].items())[:2000]
-                                     if isinstance(k, str) and isinstance(v, (int, float))}
+                    prefs["skip"] = {tid: v for k, v in list(prefs["skip"].items())[:2000]
+                                     if isinstance(v, (int, float)) and (tid := back(k))}
                 raw = json.dumps(prefs, ensure_ascii=False, separators=(",", ":"))
                 if len(raw) > 300_000:
                     return self.err(413, "Слишком много заметок")

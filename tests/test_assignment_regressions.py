@@ -40,7 +40,7 @@ class AssignmentRegressionTest(unittest.TestCase):
         return result['id']
 
     def answer(self, aid):
-        for path, data in [('start', {}), ('answer', {'task': server.APP.bank.pid('b:5'), 'answer': '12'}), ('finish', {})]:
+        for path, data in [('start', {}), ('answer', {'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'answer': '12'}), ('finish', {})]:
             status, result = self.c.req('POST', '/api/asg/' + path, {'id': aid, **data}, self.token)
             self.assertEqual(status, 200, result)
 
@@ -137,7 +137,7 @@ class AssignmentRegressionTest(unittest.TestCase):
         for aid, task in [(home, 'b:g19'), (practice, 'b:g20'), (0, 'b:g19'), (0, 'b:5')]:
             self.db.x('INSERT INTO attempts(student_id,ts,task_id,grp,score,assignment_id) VALUES(?,?,?,?,1,?)',
                       (self.sid, time.time(), task, 'b:g' if task.startswith('b:g') else None, aid))
-        group = server.APP.bank.pid('b:g')
+        group = fixtures.ServerTest.pupil_code(self.token, 'b:g')
         def assignments():
             status, body = self.c.req('GET', '/api/assignments', token=self.token)
             self.assertEqual(status, 200, body)
@@ -161,7 +161,7 @@ class AssignmentRegressionTest(unittest.TestCase):
         # A legacy untagged record keeps its historical date-based credit.
         self.db.x('INSERT INTO attempts(student_id,ts,task_id,score) VALUES(?,?,?,1)', (self.sid, time.time(), 'b:5'))
         for aid in ids:
-            self.assertIn(server.APP.bank.pid('b:5'), assignments()[aid]['done'])
+            self.assertIn(fixtures.ServerTest.pupil_code(self.token, 'b:5'), assignments()[aid]['done'])
 
     def test_game_progress_requires_every_question_and_excludes_exams(self):
         now = time.time()

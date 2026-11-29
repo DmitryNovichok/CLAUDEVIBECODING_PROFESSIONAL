@@ -131,10 +131,13 @@ class DeliveryHTTPTest(unittest.TestCase):
             self.db.x('DELETE FROM ' + table)
         self.name = 'Читатель ' + secrets.token_hex(6).translate(str.maketrans('0123456789', 'abcdefghij'))
         self.token = self.client.login(self.name)
-        self.ids = ['quota-' + str(i) for i in range(75)]
-        for tid in self.ids:
+        bank = server.APP.bank
+        refs = [bank.stored_pid('quota-' + str(i)) for i in range(75)]
+        bank.codes = server.pupil_task_codes.PupilTaskCodes(bank.secret, bank.real_of, bank.public_raw, bank.etag)
+        self.ids = [self.client.pupil_code(self.token, 'quota-' + str(i)) for i in range(75)]
+        for tid in refs:
             server.APP.bank.html_pub[tid] = '<p>Условие ' + tid + '</p>'
-        server.APP.bank.html_n['5'] = tuple(self.ids)
+        server.APP.bank.html_n['5'] = tuple(refs)
 
     def request(self, path, *, token=None, headers=None, method='GET'):
         c = http.client.HTTPConnection('127.0.0.1', self.client.port, timeout=10)
@@ -161,15 +164,15 @@ class DeliveryHTTPTest(unittest.TestCase):
             status, logged = self.client.req('POST', '/api/login',
                 {'mode': 'login', 'name': self.name, 'password': 'secret1'})
             self.assertEqual(status, 200)
-            r = self.request('/api/html?ids=quota-20,quota-21', token=logged['token'],
+            r = self.request('/api/html?ids=' + ','.join(self.ids[20:22]), token=logged['token'],
                              headers={'If-None-Match': '"old"'})
             self.assertEqual(r[0], 429)
             self.assertGreater(int(r[2]['Retry-After']), 0)
-            self.assertEqual(self.request('/api/html?ids=quota-0', token=logged['token'])[0], 200)
+            self.assertEqual(self.request('/api/html?ids=' + self.ids[0], token=logged['token'])[0], 200)
             other = self.client.login('Другой ' + secrets.token_hex(6).translate(str.maketrans('0123456789', 'abcdefghij')))
-            self.assertEqual(self.request('/api/html?ids=quota-20,quota-21', token=other)[0], 200)
+            self.assertEqual(self.request('/api/html?ids=' + ','.join(self.client.pupil_code(other, 'quota-' + str(i)) for i in (20, 21)), token=other)[0], 200)
             # Cookie authentication cannot acquire a separate budget.
-            self.assertEqual(self.request('/api/html?ids=quota-20,quota-21',
+            self.assertEqual(self.request('/api/html?ids=' + ','.join(self.ids[20:22]),
                 headers={'X-Token': '', 'Cookie': 'egest=' + self.token})[0], 429)
 
     def test_oversized_and_malformed_requests_do_not_return_partial_content(self):
@@ -185,9 +188,9 @@ class DeliveryHTTPTest(unittest.TestCase):
     def test_cached_etag_and_head_cannot_mark_conditions_as_delivered(self):
         self.assertEqual(self.request('/api/html?n=5', method='HEAD')[0], 405)
         self.assertEqual(self.db.q('SELECT COUNT(*) AS n FROM bank_html_seen', one=True)['n'], 0)
-        self.assertEqual(self.request('/api/html?ids=quota-0', headers={'If-None-Match': '"old"'})[0], 200)
+        self.assertEqual(self.request('/api/html?ids=' + self.ids[0], headers={'If-None-Match': '"old"'})[0], 200)
         self.db.x('UPDATE student_sessions SET ended=1 WHERE token=?', (self.token,))
-        self.assertEqual(self.request('/api/html?ids=quota-0', headers={'If-None-Match': '*'})[0], 401)
+        self.assertEqual(self.request('/api/html?ids=' + self.ids[0], headers={'If-None-Match': '*'})[0], 401)
 
     def test_audit_is_only_available_to_principal(self):
         self.request('/api/html?ids=' + ','.join(self.ids))
@@ -205,7 +208,7 @@ class DeliveryHTTPTest(unittest.TestCase):
         self.assertEqual(self.client.creq('GET', '/api/admin/bank-audit', cookie=cookie)[0], 403)
 
     def test_deleting_account_removes_counters_and_audit(self):
-        self.request('/api/html?ids=quota-0')
+        self.request('/api/html?ids=' + self.ids[0])
         self.request('/api/html?ids=' + ','.join(self.ids))
         sid = self.db.q('SELECT student_id FROM student_sessions WHERE token=?', (self.token,), one=True)['student_id']
         self.assertTrue(self.db.q('SELECT * FROM bank_html_events WHERE student_id=?', (sid,)))

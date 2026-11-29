@@ -32,7 +32,7 @@ def run():
         policy = {'TASK_BTC': {str(n): n / 10 for n in range(1, 28)}}
         (source / 'server_data/private_config.json').write_text(json.dumps(policy))
         db.setting('admin_password', server.hash_pw('synthetic-drill-only'))
-        task = server.APP.bank.pid('b:5')
+        task = client.pupil_code(token, 'b:5')
         client.req('POST', '/api/open', {'task': task}, token)
         server.OPENED.get(sid, 'b:5')['ts'] -= 120
         status, answer = client.req('POST', '/api/check', {'task': task, 'answer': '12'}, token)

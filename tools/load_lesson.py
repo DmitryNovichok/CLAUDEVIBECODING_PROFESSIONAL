@@ -85,7 +85,6 @@ def run(students=60, tasks=15000, seconds=0, interval=10):
         sid = db.x('INSERT INTO students(name,name_key,token,created,last_seen,teacher_id) VALUES(?,?,?,?,?,1)',
                    ('Нагрузка Ученик ' + str(i), 'load-' + str(i), token, time.time(), time.time()))
         tokens.append((sid, token))
-    task = server.APP.bank.pid('b:5')
     db.lock = measured
     metrics, failures = defaultdict(list), []
     status_counts = Counter()
@@ -115,6 +114,7 @@ def run(students=60, tasks=15000, seconds=0, interval=10):
 
     def pupil(item):
         sid, token = item
+        task = server.APP.bank.codes.code(sid, server.APP.bank.stored_pid('b:5'))
         barrier.wait(10)
         request(token, 'GET', '/api/me')
         request(token, 'GET', '/data/bank.js')

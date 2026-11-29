@@ -135,7 +135,7 @@ def main():
     print(json.dumps({'origin': origin, 'teachers': teachers, 'principal': {'cookie': 'admtest', 'id': main_teacher['id']},
                       'student': {'token': token, 'sid': pupil['sid']},
                       # Teacher bank routes use canonical IDs; pupil routes expose opaque IDs.
-                      'task': server.APP.bank.pid('b:5'), 'teacherTask': 'b:5', 'participants': participants,
+                      'task': helper.pupil_code(token, 'b:5'), 'teacherTask': 'b:5', 'participants': participants,
                       'together': {'id': lesson['id']}, 'taskCount': len(fixtures.BANK['tasks']), 'market': market}), flush=True)
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())

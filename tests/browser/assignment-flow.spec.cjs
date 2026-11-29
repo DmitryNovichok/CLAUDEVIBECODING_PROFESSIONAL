@@ -2,7 +2,7 @@
 // No grading/auth API is mocked. One real answer response is held to distinguish
 // a pending request from a server acknowledgement; the original bytes are released.
 const {test, expect} = require('@playwright/test');
-const {startFixture, seedBrowser} = require('./fixture.cjs');
+const {startFixture, seedBrowser, seedPupilUi} = require('./fixture.cjs');
 const {recordUI} = require('./ui-evidence.cjs');
 let fixture;
 test.use({reducedMotion: 'reduce'});
@@ -36,7 +36,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
   const pupil = await pupilContext.newPage();
   let releaseAnswer;
   try {
-    let classId, pupilId, assignmentId;
+    let classId, pupilId, assignmentId, pupilTask;
     await test.step('Teacher creates a class and obtains the invitation from the panel', async () => {
       await teacher.goto(fixture.origin + '/admin');
       await expect(teacher.locator('#stepsCard')).toBeVisible();
@@ -79,15 +79,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       expect(pupilId).toBeGreaterThan(0);
       await expect(pupil.locator('#loginModal')).toBeHidden();
       // Suppress only introductory tours after real registration, not auth or work.
-      await pupilContext.addInitScript(sid => {
-        if (window !== window.top) return;
-        localStorage.setItem('egeshka.tour.v1.' + sid, '1');
-        localStorage.setItem('egeshka.stories.labs-lessons-2026-11.' + sid, '1');
-        localStorage.setItem('egeshka.pad.rewards-2026-11.'+sid,'1');
-        const d = new Date();
-        localStorage.setItem('egeTrainer.lbShown.' + sid,
-          `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`);
-      }, pupilId);
+      await pupilContext.addInitScript(seedPupilUi, pupilId);
       await pupil.reload();
       await expect(pupil.locator('[data-hub-n="5"]')).toBeVisible();
       const profile = await browserJson(pupil, '/api/me');
@@ -144,7 +136,10 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       const assignments = await browserJson(pupil, '/api/assignments');
       expect(assignments.status).toBe(200);
       const assignment = assignments.body.assignments.find(a => a.id === assignmentId);
-      expect(assignment).toMatchObject({title, strict: true, tasks: [fixture.task]});
+      expect(assignment).toMatchObject({title, strict: true});
+      expect(assignment.tasks).toHaveLength(1);
+      [pupilTask] = assignment.tasks;
+      expect(pupilTask).not.toBe(fixture.task);
       expect(assignment.started).toBeFalsy();
       // A different pupil cannot read or begin work just by learning its ID.
       const outsider = await context.request.get(fixture.origin + '/api/asg/state?id=' + assignmentId,
@@ -155,7 +150,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
     await test.step('Pupil submits an answer; the UI waits for the real server acknowledgement', async () => {
       // Even an old task-wide browser draft must not leak into the new independent work.
       await pupil.evaluate(({sid, task}) => localStorage.setItem('egeshka.code.' + sid + '.' + task, 'print("old draft")'),
-        {sid: pupilId, task: fixture.task});
+        {sid: pupilId, task: pupilTask});
       await pupil.reload();
       await pupil.locator('[data-step-key="asg"] button').click();
       const card = pupil.locator(`[data-assignment="${assignmentId}"]`);
@@ -195,7 +190,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       await pupil.locator('#wkYes').click();
       const stored = await committed;
       expect(stored.status).toBe(200);
-      expect(stored.body.mine[fixture.task]).toBe('12');
+      expect(stored.body.mine[pupilTask]).toBe('12');
       expect(stored.body).not.toHaveProperty('result');
       expect(stored.body).not.toHaveProperty('correct');
       await expect(pupil.locator('.lesson-save-status')).toHaveAttribute('data-state', 'pending');
@@ -210,8 +205,8 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       const duplicate = await browserJson(pupil, '/api/asg/answer', answerResponse.request().postDataJSON());
       expect(duplicate.status).toBe(409);
       const state = await browserJson(pupil, '/api/asg/state?id=' + assignmentId);
-      expect(state.body.mine[fixture.task]).toBe('12');
-      expect(state.body.done).toEqual([fixture.task]);
+      expect(state.body.mine[pupilTask]).toBe('12');
+      expect(state.body.done).toEqual([pupilTask]);
       expect(state.body.changed).toEqual([]);
       expect(state.body).not.toHaveProperty('result');
     });
@@ -220,7 +215,7 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       await pupil.reload();
       await pupil.locator('[data-step-key="asg"] button').click();
       await pupil.locator(`[data-assignment="${assignmentId}"] [data-asg]`).click();
-      await pupil.locator(`[data-wk-go="${fixture.task}"]`).click();
+      await pupil.locator(`[data-wk-go="${pupilTask}"]`).click();
       await expect(pupil.locator('#answerInputs input')).toHaveValue('12');
       await expect(pupil.locator('#answerInputs input')).toBeDisabled();
       await expect(pupil.locator('#feedback')).toContainText('Ответ сдан');

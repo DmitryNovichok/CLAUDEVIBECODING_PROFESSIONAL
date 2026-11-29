@@ -48,9 +48,11 @@ for(const role of ['pupil','teacher']) {
     Object.defineProperty(frame,'localStorage',{get(){reads++;throw Error('Opaque sandbox must not access storage');}});
     assert.doesNotThrow(()=>vm.runInContext(source,frame));assert.equal(reads,0);
     const writes=new Map(),mainWindow={};mainWindow.top=mainWindow;
-    vm.runInNewContext(source,{window:mainWindow,__seedArg:arg,localStorage:{setItem:(key,value)=>writes.set(key,value)}});
+    // Sunday in UTC and Monday in Moscow. Match the school's already-seen date.
+    class AtWeekBoundary extends Date { constructor() { super('2026-11-29T22:00:00Z'); } }
+    vm.runInNewContext(source,{window:mainWindow,Date:AtWeekBoundary,__seedArg:arg,localStorage:{setItem:(key,value)=>writes.set(key,value)}});
     assert.equal(writes.get(role==='teacher'?'egeshka.atour.v1.9':'egeshka.tour.v1.7'),'1');
-    if(role==='pupil') {assert.equal(writes.get('egeshka.stories.labs-lessons-2026-11.7'),'1');assert.ok(writes.has('egeTrainer.lbShown.7'));assert.equal(writes.get('egeshka.pad.rewards-2026-11.7'),'1');}
+    if(role==='pupil') {assert.equal(writes.get('egeshka.stories.labs-lessons-2026-11.7'),'1');assert.equal(writes.get('egeTrainer.lbShown.7'),'2026-11-30');assert.equal(writes.get('egeshka.pad.rewards-2026-11.7'),'1');}
     assert.equal(writes.size,role==='teacher'?1:4);
   });
 }

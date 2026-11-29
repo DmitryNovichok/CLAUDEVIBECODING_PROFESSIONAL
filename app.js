@@ -347,6 +347,8 @@
   async function loginRequest(body, token) {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers['X-Token'] = token;
+    if (window.EGE_BANK?.owner && !readJSON('egeshka.taskCodes.' + window.EGE_BANK.owner))
+      headers['X-Task-Code-Migration'] = '1';
     if (isTemp()) headers['X-Temp'] = '1';
     const r = await fetch('api/' + (body ? 'login' : 'me'), {
       method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin',
@@ -4202,6 +4204,8 @@
     if (body && /^(check|reveal|asg\/(answer|finish|lab13\/answer)|exam|duel\/(finish|surrender)|tour\/(finish|surrender))/.test(path)) localWriteAt = Date.now();
     const headers = { 'Content-Type': 'application/json' };
     if (student) headers['X-Token'] = student.token;
+    if (path === 'me' && typeof BANK !== 'undefined' && BANK.owner && !readJSON('egeshka.taskCodes.' + BANK.owner))
+      headers['X-Task-Code-Migration'] = '1';
     if (isTemp()) headers['X-Temp'] = '1';
     const writeId = body && /^(check|asg\/(answer|finish|lab13\/answer)|exam\/(save|finish)|mcko\/(save|finish)|im\/(check|trial\/(save|finish)))$/.test(path) ? ++answerWriteSequence : 0;
     const sessionAtStart = answerWriteSession;
@@ -4257,6 +4261,49 @@
     api('progress', body).then(done).catch(() => { /* повторим при следующем ответе */ });
   }
 
+  function upgradeTaskCodes(sid, refs) {
+    const flag = 'egeshka.taskCodes.' + sid;
+    if (readJSON(flag) || !refs) return;
+    const rename = value => typeof value === 'string' ? value.replace(/t[0-9a-f]{14}(?![0-9a-f])/g, old => refs[old] || old) : value;
+    const rekey = map => Object.fromEntries(Object.entries(map || {}).map(([key, value]) => [rename(key), value]));
+    const owned = [`egeshka.code.${sid}.`, `egeTrainer.board.${sid}:`, `egeTrainer.mark.${sid}:`];
+    try {
+      for (const store of [localStorage, sessionStorage]) {
+        for (const key of Object.keys(store)) {
+          if (!owned.some(prefix => key.startsWith(prefix))) continue;
+          const next = rename(key);
+          if (key !== next && store.getItem(next) === null) store.setItem(next, store.getItem(key));
+        }
+        const indexKey = 'egeTrainer.boards.' + sid;
+        const index = store.getItem(indexKey);
+        if (index) {
+          const entries = JSON.parse(index);
+          if (Array.isArray(entries)) store.setItem(indexKey, JSON.stringify(entries.map(id =>
+            typeof id === 'string' && id.startsWith(sid + ':') ? rename(id) : id)));
+        }
+      }
+      const exam = readJSON(examKey());
+      if (exam && Array.isArray(exam.items)) {
+        exam.items.forEach(item => { item.id = rename(item.id); });
+        exam.ans = rekey(exam.ans);
+        writeJSON(examKey(), exam);
+      }
+      const saved = readJSON(prefsKey());
+      if (saved) {
+        if (Array.isArray(saved.fav)) saved.fav = saved.fav.map(rename);
+        if (saved.skip) saved.skip = rekey(saved.skip);
+        if (saved.notes) saved.notes = rekey(saved.notes);
+        writeJSON(prefsKey(), saved);
+      }
+      const current = rename(ui.currentId);
+      if (current !== ui.currentId) {
+        ui.currentId = current;
+        writeJSON(UI_STORE, ui);
+      }
+      writeJSON(flag, true);
+    } catch (_) { /* Оригиналы остаются до следующего входа, если хранилище переполнено. */ }
+  }
+
   /** Данные ученика с сервера: правила показа ответа, избранное и заметки. */
   function applyMe(me) {
     if (student?.sid !== me.sid) { resetAssignments(); resetDaily(); pyDisposeSession(); }
@@ -4265,6 +4312,8 @@
       try { localStorage.removeItem(STUDENT_STORE); sessionStorage.setItem(TEMP_KEY, '1'); } catch (e) { /* нет доступа */ }
     }
     writeStudent(student);
+    if (typeof BANK !== 'undefined' && BANK.owner && BANK.owner !== me.sid) { location.reload(); return false; }
+    if (me.old_task_refs && typeof BANK !== 'undefined' && BANK.owner) upgradeTaskCodes(me.sid, me.old_task_refs);
     schoolWatch(!!me.shared);
     if (me.rules) { Object.assign(RULES, me.rules); sndRules(false); }
     ADMINS = new Set(me.admins || []);
@@ -4327,7 +4376,7 @@
 
   async function askName() {
     const r = await loginDialog();
-    applyMe(r);
+    if (applyMe(r) === false) return false;
     await askConsent();
     await Promise.all([loadHistory(), loadAssignments(), loadCourseSets()]);
   }
@@ -12501,7 +12550,7 @@
         if (!student) { try { sessionStorage.setItem(TEMP_KEY, '1'); } catch (e) { /* нет доступа */ } }
         try {
           const me = await api('me');
-          applyMe(me);
+          if (applyMe(me) === false) return;
           await askConsent();                          // новая редакция документов — подтвердить перед занятиями
           mustSetPw = me.has_password === false && !me.teacher;   // учитель входит из панели — пароль ученика ему не нужен      // вошёл раньше, когда пароля ещё не было
           await loadHistory();
@@ -12522,7 +12571,7 @@
       if (!ok) {
         ui.currentId = null;
         if (await maybeWelcome()) return;
-        await askName();
+        if (await askName() === false) return;
       }
       window.addEventListener('pagehide', () => { if (examShown) saveExamInputs(); abandonCurrent(true); flushSync(true); });
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSync(true); });

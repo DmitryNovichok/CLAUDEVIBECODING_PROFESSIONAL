@@ -97,7 +97,7 @@ class ReflectionHTTPTest(unittest.TestCase):
             db.x('''INSERT INTO attempts(student_id,task_id,n,score,ts,answers,flags,reason)
                     VALUES(?,?,?,?,?,?,?,?)''',(sid,'b:5',5,score,now,'["0"]',flags,reason))
             now+=.01
-        public=server.APP.bank.pid('b:5')
+        public=fixtures.ServerTest.pupil_code(token, 'b:5')
         req=lambda path,body=None,tok=token:self.client.req('POST' if body is not None else 'GET',path,body,tok)
         self.assertEqual(req('/api/learning/mistake',{'task':public,'reason':'logic'},None)[0],401)
         self.assertEqual(req('/api/learning/mistake',{'task':public,'reason':'logic'},other)[0],404)

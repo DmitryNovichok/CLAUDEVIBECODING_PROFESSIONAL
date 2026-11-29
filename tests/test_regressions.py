@@ -84,7 +84,7 @@ class AuditRegressionTest(unittest.TestCase):
         _, aid = self.work()
         self.post('/api/asg/start', {'id': aid})
         calls = [lambda task=t, answer=a: self.c.req('POST', '/api/asg/answer',
-                  {'id': aid, 'task': server.APP.bank.pid(task), 'answer': answer}, self.token)
+                  {'id': aid, 'task': fixtures.ServerTest.pupil_code(self.token, task), 'answer': answer}, self.token)
                  for t, a in [('b:5', '12'), ('b:6', '7')]]
         results = self.race('SELECT * FROM asg_runs WHERE asg_id=? AND student_id=?', calls)
         self.assertEqual([r[0] for r in results], [200, 200])
@@ -95,12 +95,12 @@ class AuditRegressionTest(unittest.TestCase):
 
     def test_closed_practice_score_and_progress_do_not_change(self):
         _, aid = self.work(kind='practice')
-        self.post('/api/open', {'task': server.APP.bank.pid('b:5'), 'assignment': aid})
-        self.c.check(self.token, server.APP.bank.pid('b:5'), answer='12', reason='asg', assignment=aid)
+        self.post('/api/open', {'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'assignment': aid})
+        self.c.check(self.token, fixtures.ServerTest.pupil_code(self.token, 'b:5'), answer='12', reason='asg', assignment=aid)
         self.c.admin('POST', '/api/admin/asg/close', {'id': aid})
         before = self.score(aid)
-        self.post('/api/open', {'task': server.APP.bank.pid('b:6')})
-        self.c.check(self.token, server.APP.bank.pid('b:6'), answer='7')
+        self.post('/api/open', {'task': fixtures.ServerTest.pupil_code(self.token, 'b:6')})
+        self.c.check(self.token, fixtures.ServerTest.pupil_code(self.token, 'b:6'), answer='7')
         after = self.score(aid)
         self.assertTrue(before['score']['final'])
         self.assertEqual(after['score'], before['score'])
@@ -111,7 +111,7 @@ class AuditRegressionTest(unittest.TestCase):
         cid, aid = self.work(kind='home', tasks=['b:g', 'b:5', 'b:6'])
         other = self.c.admin('POST', '/api/admin/assignment/save',
                              {'class_id': cid, 'title': 'Ещё одна', 'kind': 'practice', 'tasks': ['b:g', 'b:5']})[1]['id']
-        group, p19, p20, t5, t6 = map(server.APP.bank.pid, ('b:g', 'b:g19', 'b:g20', 'b:5', 'b:6'))
+        group, p19, p20, t5, t6 = map(lambda tid: self.c.pupil_code(self.token, tid), ('b:g', 'b:g19', 'b:g20', 'b:5', 'b:6'))
         self.db.x('UPDATE assignments SET due=? WHERE id=?', (time.time() - 1, aid))
         before = self.score(aid)
         def check(task, answer, work=aid):
@@ -144,7 +144,7 @@ class AuditRegressionTest(unittest.TestCase):
     def test_navigation_excludes_expired_turn_and_reused_assignment_id(self):
         _, aid = self.work(kind='practice')
         self.c.admin('POST', '/api/admin/asg/close', {'id': aid})
-        t5, t6 = map(server.APP.bank.pid, ('b:5', 'b:6'))
+        t5, t6 = map(lambda tid: self.c.pupil_code(self.token, tid), ('b:5', 'b:6'))
         for task, answer in ((t5, '12'), (t6, '0')):
             self.post('/api/check', {'assignment': aid, 'task': task, 'answer': answer})
         old = self.score(aid)
@@ -187,7 +187,7 @@ class AuditRegressionTest(unittest.TestCase):
 
     def test_solution_is_attached_only_to_its_own_work(self):
         cid, aid = self.work(tasks=['b:5'])
-        task = server.APP.bank.pid('b:5')
+        task = fixtures.ServerTest.pupil_code(self.token, 'b:5')
         def solution(code, assignment):
             return self.c.req('POST', '/api/solution', {'task': task, 'code': code, 'assignment': assignment}, self.token)[0]
         def attached(a):
@@ -219,7 +219,7 @@ class AuditRegressionTest(unittest.TestCase):
 
     def test_student_drafts_follow_issued_work_and_leave_submissions_intact(self):
         cid, first = self.work(kind='home', tasks=['b:5'])
-        task = server.APP.bank.pid('b:5')
+        task = fixtures.ServerTest.pupil_code(self.token, 'b:5')
 
         def save(context, code, **extra):
             return self.c.req('POST', '/api/solution', {'draft': True, 'task': task, 'assignment': context,
@@ -264,11 +264,12 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertEqual(load(practice)['code'], f'draft {practice}')
         outsider, _ = self.student()
         self.assertEqual(self.c.req('GET', f'/api/solution?draft=1&task={task}&assignment={first}', token=outsider)[0], 404)
-        self.assertIsNone(self.c.req('GET', f'/api/solution?draft=1&task={task}&assignment=0', token=outsider)[1]['ts'])
+        other_task = self.c.pupil_code(outsider, 'b:5')
+        self.assertIsNone(self.c.req('GET', f'/api/solution?draft=1&task={other_task}&assignment=0', token=outsider)[1]['ts'])
 
     def test_draft_conflict_retry_and_assignment_id_reuse(self):
         _, aid = self.work(kind='practice', tasks=['b:5'])
-        task = server.APP.bank.pid('b:5')
+        task = fixtures.ServerTest.pupil_code(self.token, 'b:5')
         body = {'draft': True, 'assignment': aid, 'task': task, 'code': 'saved', 'base_ts': None}
         first = self.post('/api/solution', body)
         self.assertEqual(self.post('/api/solution', body), first)
@@ -284,7 +285,7 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertEqual(self.c.req('POST', '/api/solution', dict(body, code='a' * 50001), self.token)[0], 413)
 
     def test_exam_drafts_belong_to_pupil_variant_and_issued_slot(self):
-        task = server.APP.bank.pid('b:5')
+        task = fixtures.ServerTest.pupil_code(self.token, 'b:5')
         now = time.time()
         for exam, items in [('draft-exam-1', ['b:5', 'b:5']), ('draft-exam-2', ['b:5', 'b:6'])]:
             self.db.x('INSERT INTO exams(id,student_id,started,tasks) VALUES(?,?,?,?)',
@@ -307,7 +308,7 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertEqual(save(assignment=1, slot=0)[0], 400)
         outsider, _ = self.student()
         self.assertEqual(load(exam, '&slot=0', outsider)[0], 404)
-        self.assertEqual(save(task=server.APP.bank.pid('b:6'), slot=1)[0], 404)
+        self.assertEqual(save(task=fixtures.ServerTest.pupil_code(self.token, 'b:6'), slot=1)[0], 404)
         self.post('/api/solution', {'task': task, 'exam': exam, 'slot': 0, 'code': 'slot zero'})
         self.assertTrue(load(exam, '&slot=0')[1]['attached'])
         self.assertIsNone(self.c.req('GET', f'/api/solution?draft=1&assignment=0&task={task}', token=self.token)[1]['ts'])
@@ -318,12 +319,12 @@ class AuditRegressionTest(unittest.TestCase):
     def test_archive_and_review_keep_submitted_program(self):
         _, aid = self.work(tasks=['b:5'])
         self.post('/api/asg/start', {'id': aid})
-        self.post('/api/solution', {'task': server.APP.bank.pid('b:5'), 'code': 'print("submitted-test")'})
-        self.post('/api/asg/answer', {'id': aid, 'task': server.APP.bank.pid('b:5'), 'answer': '12'})
+        self.post('/api/solution', {'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'code': 'print("submitted-test")'})
+        self.post('/api/asg/answer', {'id': aid, 'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'answer': '12'})
         self.post('/api/asg/finish', {'id': aid})
         self.c.admin('POST', '/api/admin/asg/close', {'id': aid})
-        self.post('/api/solution', {'task': server.APP.bank.pid('b:5'), 'code': 'print("later-test")'})
-        self.post('/api/solution', {'task': server.APP.bank.pid('b:5'), 'code': ''})
+        self.post('/api/solution', {'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'code': 'print("later-test")'})
+        self.post('/api/solution', {'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'code': ''})
         review = self.c.req('GET', f'/api/asg/review?id={aid}', token=self.token)[1]
         self.assertEqual(review['items'][0]['code'], 'print("submitted-test")')
         page = self.archive(aid)
@@ -335,7 +336,7 @@ class AuditRegressionTest(unittest.TestCase):
         token2, sid2 = self.student()
         self.c.admin('POST', '/api/admin/class/members', {'class_id': cid, 'students': [self.sid, sid2]})
         self.post('/api/asg/start', {'id': aid})
-        self.post('/api/asg/answer', {'id': aid, 'task': server.APP.bank.pid('b:5'), 'answer': '12'})
+        self.post('/api/asg/answer', {'id': aid, 'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'answer': '12'})
         self.post('/api/asg/finish', {'id': aid})
         review = self.c.req('GET', f'/api/asg/review?id={aid}', token=self.token)[1]
         self.assertNotIn('locked', review)
@@ -343,14 +344,14 @@ class AuditRegressionTest(unittest.TestCase):
 
     def test_exam_deadline_uses_only_timely_saved_answers(self):
         eid = self.post('/api/exam/start', {})['exam_id']
-        answers = [{'task': server.APP.bank.pid('b:5'), 'answer': '12'}]
+        answers = [{'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'answer': '12'}]
         self.post('/api/exam/save', {'exam_id': eid, 'rev': 2, 'answers': answers})
         # A delayed older autosave must not replace the newer one.
         self.post('/api/exam/save', {'exam_id': eid, 'rev': 1, 'answers': []})
         self.db.x('UPDATE exams SET started=? WHERE id=?', (time.time()-server.EXAM_LIMIT_SEC-3600, eid))
         self.assertTrue(self.post('/api/exam/save', {'exam_id': eid, 'rev': 3, 'answers': []})['expired'])
         result = self.post('/api/exam/finish', {'exam_id': eid, 'answers': [
-            {'task': server.APP.bank.pid('b:5'), 'answer': '0'}, {'task': server.APP.bank.pid('b:6'), 'answer': '7'}]})
+            {'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'answer': '0'}, {'task': fixtures.ServerTest.pupil_code(self.token, 'b:6'), 'answer': '7'}]})
         self.assertEqual(result['primary'], 1)
         self.assertEqual(result['spent'], server.EXAM_LIMIT_SEC)
         self.assertEqual(next(r for r in result['results'] if r['n'] == 5)['mine'], '12')
@@ -359,13 +360,13 @@ class AuditRegressionTest(unittest.TestCase):
     def test_upgrade_keeps_already_running_legacy_exam_submittable(self):
         eid = self.post('/api/exam/start', {})['exam_id']
         self.db.x('UPDATE exams SET save_protocol=0, started=? WHERE id=?', (time.time()-server.EXAM_LIMIT_SEC-10,eid))
-        result = self.post('/api/exam/finish', {'exam_id': eid, 'answers': [{'task': server.APP.bank.pid('b:5'), 'answer': '12'}]})
+        result = self.post('/api/exam/finish', {'exam_id': eid, 'answers': [{'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'answer': '12'}]})
         self.assertEqual(result['primary'], 1)
         self.assertFalse(result['expired'])
 
     def test_concurrent_exam_finish_logs_once(self):
         eid = self.post('/api/exam/start', {})['exam_id']
-        body = {'exam_id': eid, 'answers': [{'task': server.APP.bank.pid('b:5'), 'answer': '12'}]}
+        body = {'exam_id': eid, 'answers': [{'task': fixtures.ServerTest.pupil_code(self.token, 'b:5'), 'answer': '12'}]}
         call = lambda: self.c.req('POST', '/api/exam/finish', body, self.token)
         results = self.race('SELECT * FROM exams WHERE id=? AND student_id=?', [call, call])
         self.assertEqual([r[0] for r in results], [200, 200])

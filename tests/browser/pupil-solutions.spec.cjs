@@ -198,7 +198,9 @@ test('an exam saves its own unfinished Python for each slot and resumes after re
     await save;
 
     await seedBrowser(second, fixture, 'pupil', pupil);
-    const query = new URLSearchParams({task:fixture.task, exam:exam_id, slot:items.findIndex(x => x.id === fixture.task), draft:1});
+    const slot = items.findIndex(x => Number(x.n) === 5);
+    expect(slot).toBeGreaterThanOrEqual(0);
+    const query = new URLSearchParams({task:items[slot].id, exam:exam_id, slot, draft:1});
     const persisted = await second.request.get(fixture.origin + '/api/solution?' + query);
     expect(await persisted.json()).toMatchObject({code:source});
     await page.reload();

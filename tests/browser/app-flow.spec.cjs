@@ -1,6 +1,6 @@
 // Real routes + shipped application assets; no mocked auth, task or grading API.
 const { test, expect } = require('@playwright/test');
-const {startFixture, seedBrowser} = require('./fixture.cjs');
+const {startFixture, seedBrowser, seedPupilUi} = require('./fixture.cjs');
 const fs = require('node:fs/promises');
 let fixture;
 test.use({ reducedMotion: 'reduce' });
@@ -130,13 +130,7 @@ test('task marker draws and erases under the pointer at all saved interface size
 
 test('pupil opens first task, downloads its protected file and saves a correct answer',async({page,context})=>{
   await context.addCookies([{name:'egest',value:fixture.student.token,url:fixture.origin,httpOnly:true,sameSite:'Lax'}]);
-  await page.addInitScript(sid=>{
-    localStorage.setItem('egeshka.tour.v1.'+sid,'1');
-    localStorage.setItem('egeshka.stories.labs-lessons-2026-11.'+sid,'1');
-    localStorage.setItem('egeshka.pad.rewards-2026-11.'+sid,'1');
-    const d=new Date(),day=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-    localStorage.setItem('egeTrainer.lbShown.'+sid,day);
-  },fixture.student.sid);
+  await page.addInitScript(seedPupilUi, fixture.student.sid);
   await page.goto(fixture.origin+'/');
   await page.locator('[data-hub-n="5"]').click();
   await expect(page.locator('#cond')).toContainText('Пять');

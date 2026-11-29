@@ -403,7 +403,7 @@ class LearningProgressBoundaryTest(unittest.TestCase):
     def test_note_and_explanation_commit_failures_preserve_existing_values(self):
         self.db.x('INSERT INTO attempts(student_id,task_id,n,score,ts,answers) VALUES(?,?,?,?,?,?)',
                   (self.sid, 'b:5', 5, 0, time.time(), '["0"]'))
-        public = server.APP.bank.pid('b:5')
+        public = fixtures.ServerTest.pupil_code(self.token, 'b:5')
         self.assertEqual(self.req('/api/learning/mistake', {'task': public, 'reason': 'logic'})[0], 200)
         note = self.row('learning_mistakes')
         with self.fail_next_commit():
