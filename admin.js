@@ -94,13 +94,18 @@
     });
   })();
 
-  async function api(path, body) {
+  async function api(path, body, responseType) {
     const r = await fetch('api/admin/' + path, {
       method: body ? 'POST' : 'GET',
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body ? JSON.stringify(body) : undefined,
       credentials: 'same-origin',
     });
+    if (r.ok && responseType === 'pdf') {
+      if (r.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/pdf')
+        throw new Error('Не удалось получить PDF подборки');
+      return r;
+    }
     let data = {};
     try { data = await r.json(); } catch (e) { /* пусто */ }
     if (r.status === 401) { showLogin(); throw Object.assign(new Error('auth'), { status: 401 }); }
@@ -985,6 +990,62 @@
   // ---- архив выданных подборок: отправить снова, PDF, во «Вместе»
   const ARC_KIND = { self: 'самостоятельная', practice: 'практическая', home: 'домашняя', lab13: 'лаборатория № 13' };
   let arcT = 0, arcVersion = 0;
+  function handoutLink(ids, style = 'ghost') {
+    if (!ids.length) return '';
+    const query = ids.length === 1 ? 'id=' + ids[0] : 'ids=' + ids.join(',');
+    return `<a class="btn ${style}" href="/api/admin/asg/pdf?${esc(query)}" download data-handout-file>Скачать PDF без ответов</a>`;
+  }
+  function handoutDraftButton(source, count) {
+    return `<button type="button" class="btn ghost" data-handout-draft="${source}"${count ? '' : ' disabled'}>Скачать PDF без ответов</button>`;
+  }
+  function handoutFilename(disposition, title) {
+    const encoded = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i);
+    let name = disposition?.match(/filename="([^"]+)"/i)?.[1] || title + '.pdf';
+    if (encoded) {
+      try { name = decodeURIComponent(encoded[1]); } catch (_) { /* keep the fallback filename */ }
+    }
+    return name.replace(/[\\/:*?"<>|]/g, '-');
+  }
+  const handoutRequests = new Set();
+  async function downloadHandout(e) {
+    const button = e.target.closest('[data-handout-file], [data-handout-draft]');
+    if (!button || button.disabled) return;
+    if (button.href && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) return;
+    e.preventDefault();
+    let path = 'asg/pdf', body, title = 'Подборка заданий';
+    if (button.href) path += new URL(button.href).search;
+    else {
+      const builder = button.dataset.handoutDraft === 'builder';
+      const tasks = (builder ? BLD.d : draft)?.tasks.map(t => t.id);
+      if (!tasks?.length) return;
+      title = $(builder ? '#bdTitle' : '#dTitle').value.trim() || title;
+      body = { title, tasks };
+    }
+    const key = body ? JSON.stringify(body) : path;
+    if (handoutRequests.has(key)) return;
+    handoutRequests.add(key);
+    if (!button.href) button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Готовлю PDF…';
+    try {
+      const response = await api(path, body, 'pdf');
+      const file = await response.blob();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = handoutFilename(response.headers.get('Content-Disposition'), title);
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => { URL.revokeObjectURL(link.href); link.remove(); }, 1500);
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    } finally {
+      handoutRequests.delete(key);
+      if (!button.href) button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = 'Скачать PDF без ответов';
+    }
+  }
+  document.addEventListener('click', downloadHandout);
   async function loadArchive() {
     const sel = $('#arcClass'), cur = sel.value, q = $('#arcQ').value.trim(), request = ++arcVersion;
     try {
@@ -1004,7 +1065,8 @@
           <td class="muted">${fmtDate(x.created)}</td><td class="muted">${x.due ? fmtDate(x.due) : '—'}</td>
           <td class="num">${x.tasks}</td>
           <td class="arc-act">${x.kind === 'lab13' ? '' : `<button type="button" class="btn sm primary" data-arc-send="${x.id}">Создать копию</button>`}
-            <a class="btn sm" href="/api/admin/asg/archive?ids=${x.ids.join(',')}" target="_blank" rel="noopener" title="Сводная таблица, КИМ и работы учеников — для печати или PDF">PDF</a>
+            ${x.kind === 'lab13' ? '' : handoutLink(x.ids, 'sm')}
+            <a class="btn sm" href="/api/admin/asg/archive?ids=${x.ids.join(',')}" target="_blank" rel="noopener" title="Сводная таблица, КИМ и работы учеников — для печати или PDF">Архив с ответами</a>
             ${x.kind === 'lab13' ? '' : `<button type="button" class="btn sm" data-arc-tog="${x.id}" title="Открыть совместное занятие с заданиями этой подборки">Во «Вместе»</button>`}</td></tr>`).join('')}</tbody></table></div>`;
     } catch (e) { if (request === arcVersion && e.status !== 401) toast(e.message); }
   }
@@ -1249,6 +1311,7 @@
         ${Object.keys(byN).sort((a, b) => a - b).map(n => `<span class="chip">№${numName(n)}${byN[n] > 1 ? ' ×' + byN[n] : ''}</span>`).join('')}</div>
       ${total ? `<div class="bld-rbar" title="Распределение по сложности">${byR.map((c, r) => r && c ? `<i class="rk${r}" style="flex:${c}" title="${RANK_SHORT[r]}: ${c}"></i>` : '').join('')}</div>` : ''}
       <button type="button" class="btn primary bld-send" id="bdSend"${!bldSending && total && D.class_id && (D.to !== 'some' || D.id || (D.students || []).length) ? '' : ' disabled'}>${bldSending ? 'Отправляю…' : D.id ? 'Сохранить изменения' : D.to === 'some' ? `Отправить персонально (${(D.students || []).length})` : BLD.members?.length ? `Выдать ${BLD.members.length} ученикам` : 'Выдать классу'}</button>
+      ${handoutDraftButton('builder', total)}
       ${D.class_id ? '' : '<p class="adm-hint">Выберите класс, которому отправить подборку.</p>'}
       ${total > 1 ? `<div class="bld-tools"><button type="button" class="link-btn" data-sortd="rank">по сложности ↑</button>
         <button type="button" class="link-btn" data-sortd="num">по номерам</button><button type="button" class="link-btn" data-sortd="shuffle">перемешать</button>
@@ -3489,7 +3552,8 @@
         ${c.batches.map(b => `<div class="adm-asg"><div class="adm-asg-head"><b>${b.batch.startsWith('fix') ? '🔧' : b.batch.startsWith('own') ? '⭐' : '🎯'} ${esc(b.title)}</b>
           <span class="adm-hint">учеников: ${b.students} · сделали всё: ${b.done}${b.closed ? ` · <b style="color:var(--weak)">закрыта у ${b.closed}</b>` : ''}</span>
           <span class="adm-actions"><button type="button" class="btn${batchOpen === b.batch ? ' primary' : ''}" data-batch-stats="${esc(b.batch)}" data-ids="${(b.ids || []).join(',')}">Результаты</button>
-          <a class="btn ghost" href="/api/admin/asg/archive?ids=${(b.ids || []).join(',')}" target="_blank" rel="noopener" title="Работы всех учеников этой пачки — одна страница для печати или PDF">Архив PDF</a>
+          ${handoutLink(b.ids || [])}
+          <a class="btn ghost" href="/api/admin/asg/archive?ids=${(b.ids || []).join(',')}" target="_blank" rel="noopener" title="Работы всех учеников этой пачки — одна страница для печати или PDF">Архив с ответами</a>
           <label class="adm-hint batch-due" title="Перенести срок — сразу у всех учеников этой подборки. Закрытые по сроку снова откроются. Пусто — без срока">срок <input class="inp" type="date" data-batch-due="${esc(b.batch)}" value="${dueIso(b.due)}" min="${todayIso()}"></label>
           <select class="adm-select" data-batch-kind="${esc(b.batch)}" data-was="${esc(b.kind || 'self')}" title="Тип работы — сразу у всех учеников этой подборки">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}"${(b.kind || 'self') === k ? ' selected' : ''}>${v.ico} ${v.name}</option>`).join('')}</select>
           <button type="button" class="btn ghost danger" data-batch-del="${esc(b.batch)}">Удалить</button></span></div>
@@ -3779,7 +3843,7 @@
         <td class="num" style="color:var(--weak)">${r.status === 'none' ? '' : r.bad}</td><td class="num">${r.status === 'none' ? '' : r.pct + '%'}</td>
         <td class="num cs-grade">${r.grade ? `<b class="g${r.grade}">${r.grade}</b>` : ''}</td><td class="num">${r.status === 'none' && !r.sol ? '' : `${r.sol}/${r.tasks}`}</td>
         <td class="batch-due">${r.aid ? `<input class="inp" type="date" data-asg-due="${r.aid}" value="${dueIso(r.due)}" min="${todayIso()}" title="Перенести срок только этому ученику">${r.closed ? ' <span class="adm-hint" style="color:var(--weak)">закрыта</span>' : ''}` : ''}</td></tr>
-        <tr class="asg-cells-row"><td colspan="9">${asgCells(r.items, r.cells)}</td></tr>`).join('')}
+        <tr class="asg-cells-row"><td colspan="9">${asgCells(r.items, r.cells)} ${r.aid ? handoutLink([r.aid], 'sm') : ''}</td></tr>`).join('')}
       </tbody></table></div>
       <p class="adm-hint">Под каждым учеником — его задания по порядку: ✓ верно, ½ со 2-й попытки, ✗ неверно, — ещё не решал. Щелчок — условие и ответ.
         Срок можно перенести всем сразу (поле «срок» у подборки) или одному ученику (столбец «Срок»); закрытая по сроку работа снова откроется.</p>`;
@@ -3811,6 +3875,7 @@
       <div class="adm-asg-head"><b>${(KINDS[a.kind] || KINDS.self).ico} ${esc(a.title)}</b>
         <span class="adm-hint">${(KINDS[a.kind] || KINDS.self).name.toLowerCase()} · ${total} ${plural(total, 'задание', 'задания', 'заданий')} · выдано ${fmtDate(a.created)}${a.closed ? ` · <b style="color:var(--weak)">завершена ${fmtWhen(a.closed)}</b>` : ''}</span>
         <span class="adm-actions"><button type="button" class="btn${liveId === a.id ? ' primary' : ''}" data-live="${a.id}">${liveId === a.id ? 'Скрыть онлайн' : '● Онлайн'}</button>
+        ${handoutLink([a.id])}
         <button type="button" class="btn ghost" data-asg-edit="${a.id}">Изменить</button>
         <button type="button" class="btn ghost danger" data-asg-del="${a.id}">Удалить</button></span></div>
       <div class="adm-live" id="live-${a.id}">${liveId === a.id ? '<p class="adm-hint">Загружаю…</p>' : ''}</div>
@@ -4100,6 +4165,7 @@
       ${draft.tasks.length ? '' : '<p class="adm-hint">Заданий пока нет — добавьте случайные по номеру или найдите конкретные.</p>'}
       <div class="adm-draft-row">
         <button type="submit" class="btn primary">${draft.id ? 'Сохранить' : 'Отправить классу'} · ${draft.tasks.length} ${plural(draft.tasks.length, 'задание', 'задания', 'заданий')}</button>
+        ${handoutDraftButton('class', draft.tasks.length)}
         <button type="button" class="btn ghost" id="dCancel">Отмена</button>
       </div></form>`;
   }

@@ -3939,6 +3939,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             db=APP.db, bank=APP.bank, clusters=clusters,
             kinds=ASG_KINDS, grades=ASG_GRADES,
             asg_archive_html=asg_archive_html,
+            pdf_site_origin=recovery_origin(SITE_URL) or "https://egeshka.online",
             asg_cell=asg_cell,
             add_mcko_to_journal=add_mcko_to_journal,
             asg_cutoff=asg_cutoff,
@@ -12454,7 +12455,7 @@ def send_confirm(db, kind, account):
 
 # ---------- доступ учителя: сам зарегистрировался — пробный период; кончился — панель только для чтения
 UI_THEMES = {"blue", "green", "violet", "teal", "graphite", "light"}
-ACCESS_RO_OK = {"/api/admin/ui", "/api/admin/logout", "/api/admin/consent", "/api/admin/renew", "/api/admin/report", "/api/admin/steps-off",
+ACCESS_RO_OK = {"/api/admin/asg/pdf", "/api/admin/ui", "/api/admin/logout", "/api/admin/consent", "/api/admin/renew", "/api/admin/report", "/api/admin/steps-off",
                 "/api/admin/password"}
 DEMO_CLASS = "11 «Демо»"
 DEMO_NAMES = ("Соколова Анна", "Петров Илья", "Ким Дарья", "Орлов Максим", "Белова Софья", "Захаров Тимур",

@@ -265,8 +265,8 @@ body.admin .inp, body.admin .adm-select { border-color: var(--btn-border); }
 
 /* ---------- архив подборок */
 body.admin .arc-table td { vertical-align: middle; }
-body.admin .arc-act { white-space: nowrap; text-align: right; }
-body.admin .arc-act .btn { margin-left: 4px; text-decoration: none; }
+body.admin .arc-act { white-space: normal; text-align: right; }
+body.admin .arc-act .btn { margin: 2px 0 2px 4px; white-space: nowrap; text-decoration: none; }
 @media (max-width: 860px) {
   body.admin .adm-classes { grid-template-columns: minmax(0, 1fr); }
 }

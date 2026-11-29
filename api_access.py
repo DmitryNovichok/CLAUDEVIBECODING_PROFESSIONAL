@@ -73,7 +73,7 @@ def _registry():
     add(Access.TEACHER, 'POST', 'admin/assignment/lab13')
     add(Access.TEACHER, 'GET POST', '''
         admin/access admin/arduino admin/arduino/student admin/as-student
-        admin/asg/all admin/asg/archive admin/asg/close admin/asg/live admin/asg/tasks
+        admin/asg/all admin/asg/archive admin/asg/pdf admin/asg/close admin/asg/live admin/asg/tasks
         admin/assignment/delete admin/assignment/save admin/assignments admin/authored
         admin/bank admin/bank-audit admin/bank/catalog admin/bank/find admin/bank/fix
         admin/bank/pick admin/bank/search admin/batch/delete admin/batch/due admin/batch/kind

@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 import json
 import re
 import time
+import assignment_handout
 import lab13
 
 
@@ -40,6 +41,8 @@ TEACHER_WORK_ROUTES = MappingProxyType({
     ('POST', '/api/admin/asg/all'): 'teacher_asg_all',
     ('GET', '/api/admin/asg/tasks'): 'teacher_asg_tasks',
     ('POST', '/api/admin/asg/tasks'): 'teacher_asg_tasks',
+    ('GET', '/api/admin/asg/pdf'): 'teacher_asg_pdf',
+    ('POST', '/api/admin/asg/pdf'): 'teacher_asg_pdf',
     ('GET', '/api/admin/asg/archive'): 'teacher_asg_archive',
     ('POST', '/api/admin/asg/archive'): 'teacher_asg_archive',
     ('GET', '/api/admin/asg/live'): 'teacher_asg_live_or_close',
@@ -59,6 +62,7 @@ class TeacherWorkServices:
     kinds: Mapping[str, str]
     grades: Mapping
     asg_archive_html: Callable
+    pdf_site_origin: str
     asg_cell: Callable
     add_mcko_to_journal: Callable
     asg_cutoff: Callable
@@ -553,6 +557,28 @@ class TeacherWorkHandlers:
         rows = svc.asg_task_rows(ids)
         return self.send_json({"id": a["id"], "title": svc.batch_title(a) if a["student_id"] else a["title"], "kind": a["kind"] or "self",
                                "tasks": rows, "missing": len(ids) - len(rows)})
+
+    def teacher_asg_pdf(self, method, path, qs, data):
+        svc = self.teacher_work_services()
+        try:
+            if method == 'POST':
+                if not isinstance(data.get('tasks'), list) or len(data['tasks']) > 100:
+                    raise assignment_handout.HandoutError(400, 'В подборке может быть от 1 до 100 заданий.')
+                title = data.get('title') or 'Подборка заданий'
+                if not isinstance(title, str):
+                    raise assignment_handout.HandoutError(400, 'Некорректное название подборки.')
+                title = ' '.join(title.split())[:80] or 'Подборка заданий'
+                sets = [data['tasks']]
+            else:
+                title, sets = assignment_handout.issued_sets(
+                    svc.db, self.T['id'], svc.main_teacher()['id'], qs, svc.batch_title)
+            variants = assignment_handout.build_variants(svc.bank, sets, svc.pdf_site_origin,
+                                                        authored=method == 'GET' or bool(self.T['authored']))
+            pdf = assignment_handout.render_handout(title, variants, svc.bank)
+        except assignment_handout.HandoutError as error:
+            return self.err(error.status, str(error))
+        return self.send_bytes(200, pdf, 'application/pdf', {
+            'Cache-Control': 'private, no-store', 'Content-Disposition': assignment_handout.download_name(title)})
 
     def teacher_asg_archive(self, method, path, qs, data):
         svc = self.teacher_work_services()

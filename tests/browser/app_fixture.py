@@ -57,6 +57,10 @@ def main():
             'src': 'b', 'html': f'<p>Синтетическое условие {i}</p>', 'ans': '42',
             'att': []})
     fixtures.BANK['tasks'][0]['att'] = [{'name': 'sample.txt', 'href': 'media/b/assets/sample.txt'}]
+    handout = os.environ.get('EGE_SYNTHETIC_HANDOUT') == '1'
+    if handout:
+        from handout_sample import handout_tasks
+        fixtures.BANK['tasks'].extend(handout_tasks())
     with contextlib.redirect_stdout(io.StringIO()):
         fixtures.ServerTest.setUpClass()
         # Browser pages keep SSE connections open. Synthetic request threads must
@@ -84,6 +88,8 @@ def main():
         file = tmp / 'media/b/assets/sample.txt'
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text('10\n20\n12\n', encoding='utf-8')
+        if handout:
+            shutil.copy2(Path(__file__).parent / 'assets/handout-network.png', file.parent)
         server.APP.bank.ensure()
         db = server.APP.db
         now = time.time()

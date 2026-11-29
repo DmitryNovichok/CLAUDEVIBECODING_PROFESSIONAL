@@ -1,16 +1,16 @@
 {
   "files": {
     "admin-theme.css": {
-      "min": "0fa75ec2f8f26bdae537722acb77499a57ca188c5be3665e7b07a6fe778af51e",
-      "source": "7c37a755b9001c66fc0d869ec5f6af2733876170734425772fe400124a70c9f3"
+      "min": "5e3160924290b6ecc1cd993d512d21ab21f181babb399d0b97b07ed423845e76",
+      "source": "11a22c0cb46239897a46cb84ba21b5db241518140715b28797d4d3040b08a7b2"
     },
     "admin.css": {
       "min": "2b840f4d99cb194d5168b5a3b46988bad36f63098b9149c7584ed977205cd549",
       "source": "016eec5301b0171a4ab3e146b18dc5ccc86f28574bbd44848440688bbe443ef1"
     },
     "admin.js": {
-      "min": "1e62f747da81004ace98cb3225eb16f39c45c9f2200d7d03948673270d817b90",
-      "source": "47d1f76cfe2442cc87ab91852872d5844fc721b2a3e14caafb1055873425f765"
+      "min": "a39d49d4a759a25495b5e3190a77e958e4a9a1e3af4ee8089cbc47259af20cf5",
+      "source": "d6ccc7fdf645f5032e6b3a1a7f88696111fe0e72c15a08c3889923aaba25436b"
     },
     "app-exams.js": {
       "min": "e0c018dbd118486f13e4f966949aeb07d28f9479ea702d82e8be212d21377d1c",
@@ -25,8 +25,8 @@
       "source": "3664602432dc102fc2b3aa3d647c3a9ad3b0a1d0a717d644373b4962b855e6b7"
     },
     "changelog-loader.js": {
-      "min": "00ab9a860c23a607c724aaac2e15e14edc1628c9832b18b4122827c42ee94804",
-      "source": "65b5345568e8e55095b962b02d4fdc08b97cf995e7984cb9f7a48582604be011"
+      "min": "0d1d0cfb6a1ea4302fdfb0e2ac8d06ba8565f35a8c0de4709a53c9bb16176c42",
+      "source": "d32b76876096f3626c272cd668dca3c964833fba9a732966384348c2fe465f64"
     },
     "help.css": {
       "min": "a089bb38cfe74322f9b42251f2af07bb01bc4d0211bc647b215d781872853bbe",
