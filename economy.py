@@ -21,7 +21,7 @@ def atomic(fn):
 def financial_path(path):
     # These JSON workflows also read, modify and write shared state.
     return (path.startswith(('/api/asg/', '/api/exam/', '/api/duel/'))
-            or (path.startswith('/api/admin/asg/') and path != '/api/admin/asg/archive')
+            or (path.startswith('/api/admin/asg/') and path not in ('/api/admin/asg/archive', '/api/admin/asg/pdf'))
             or path.startswith('/api/admin/batch/')
             or path in ('/api/teacher/signup', '/api/teacher/guest', '/api/admin/teacher/delete',
                         '/api/solution', '/api/assignments', '/api/admin/assignment/save', '/api/admin/assignment/lab13',

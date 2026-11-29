@@ -380,6 +380,7 @@ test('late archive filter cannot restore the previous class', async () => {
   const c=vm.createContext({$:s=>nodes[s],classes:[{id:1,name:'Демо А'},{id:2,name:'Демо Б'}],esc:String,
     api:()=>new Promise(resolve=>requests.push(resolve)),fmtDate:String,toast:()=>{},ARC_KIND:{self:'Самостоятельная'}});
   vm.runInContext('let arcVersion=0;',c);
+  vm.runInContext(sourceBetween('admin.js','  function handoutLink(', '  function handoutDraftButton('),c);
   vm.runInContext(sourceBetween('admin.js','  async function loadArchive()',"  $('#arcQ').addEventListener"),c);
   const first=vm.runInContext('loadArchive()',c);
   nodes['#arcClass'].value='2';
@@ -388,7 +389,42 @@ test('late archive filter cannot restore the previous class', async () => {
   requests[1]({items:[item(2,'Демо Б')]}); await last;
   requests[0]({items:[item(1,'Демо А')]}); await first;
   assert.match(nodes['#arcBody'].innerHTML,/Демо Б/);
+  assert.match(nodes['#arcBody'].innerHTML,/href="\/api\/admin\/asg\/pdf\?id=2" download/);
+  assert.match(nodes['#arcBody'].innerHTML,/href="\/api\/admin\/asg\/archive\?ids=2"/);
   assert.doesNotMatch(nodes['#arcBody'].innerHTML,/Демо А/);
+});
+
+test('teacher PDF downloads retry a rejected render without saving its error as a file', async () => {
+  const received=[], saved=[], errors=[];
+  const pdf=new Blob(['%PDF-1.7'],{type:'application/pdf'});
+  const anchor={href:'https://example.test/api/admin/asg/pdf?id=12',setAttribute(){},removeAttribute(){}};
+  const event={target:{closest:()=>anchor},preventDefault(){}};
+  class DownloadURL extends URL {
+    static createObjectURL(blob) { assert.equal(blob,pdf); return 'blob:pdf'; }
+    static revokeObjectURL() {}
+  }
+  const document={body:{appendChild(){}},createElement:()=>({click(){saved.push(this.download);},remove(){}})};
+  const c=vm.createContext({document,URL:DownloadURL,toast:message=>errors.push(message),setTimeout:fn=>fn(),
+    fetch:(url,options)=>new Promise(resolve=>received.push({url,options,resolve}))});
+  vm.runInContext(sourceBetween('admin.js','  async function api(', '  // ------------------------------------------------------------ результат попытки'),c);
+  vm.runInContext(sourceBetween('admin.js','  function handoutFilename(', "  document.addEventListener('click', downloadHandout)"),c);
+  const first=c.downloadHandout(event);
+  await c.downloadHandout(event);
+  assert.equal(received.length,1);
+  assert.equal(received[0].url,'api/admin/asg/pdf?id=12');
+  assert.equal(received[0].options.method,'GET');
+  received[0].resolve({ok:false,status:503,json:async()=>({error:'Повторите скачивание'})});
+  await first;
+  assert.deepEqual(errors,['Повторите скачивание']);
+  assert.deepEqual(saved,[]);
+  const second=c.downloadHandout(event);
+  const title='Графы № 1.pdf';
+  const headers=new Headers({'Content-Type':'application/pdf',
+    'Content-Disposition':"attachment; filename=\"egeshka.pdf\"; filename*=UTF-8''"+encodeURIComponent(title)});
+  received[1].resolve({ok:true,headers,blob:async()=>pdf});
+  await second;
+  assert.deepEqual(saved,[title]);
+  assert.equal(anchor.textContent,'Скачать PDF без ответов');
 });
 
 test('builder ignores pupils and assignments loaded for an earlier class', async () => {

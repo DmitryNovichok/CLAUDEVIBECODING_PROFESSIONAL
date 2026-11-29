@@ -6,6 +6,8 @@
 
 Из корня репозитория сначала соберите обычные производственные `app.js` и `min/` по инструкции проекта: приложение в fixture получает именно эти файлы. Несобранные изменения исходников не попадут в браузерную проверку.
 
+Сценарий `handout-pdf.spec.cjs` запускает серверную печать на Linux через Chromium, установленный Playwright. Для проверки скачанного файла ему нужны утилиты Poppler `pdftotext`, `pdfimages` и `pdffonts` в PATH (в Ubuntu пакет `poppler-utils`).
+
 ```sh
 cd tests/browser
 npm ci --ignore-scripts
