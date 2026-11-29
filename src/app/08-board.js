@@ -26,7 +26,8 @@
     BD.saveT = 0;
     if (!BD.task) return;
     const id = BD.task.id;
-    let idx = (readJSON(BD_INDEX) || []).filter(x => x !== id);
+    const indexKey = BD.task.index;
+    let idx = (readJSON(indexKey) || []).filter(x => x !== id);
     if (BD.strokes.length) {
       idx.push(id);
       while (idx.length > BD_KEEP) { const old = idx.shift(); try { storage && storage.removeItem(bdKey(old)); } catch (e) {} }
@@ -41,7 +42,7 @@
     } else {
       try { storage && storage.removeItem(bdKey(id)); } catch (e) {}
     }
-    writeJSON(BD_INDEX, idx);
+    writeJSON(indexKey, idx);
   }
   const bdSaveSoon = () => { clearTimeout(BD.saveT); BD.saveT = setTimeout(bdSave, 400); };
   const bdInk = c => (c === 'ink' ? getComputedStyle(document.body).getPropertyValue('--text').trim() || '#888' : c);
@@ -331,7 +332,7 @@
     } else if (id === 'bdImg') {
       const imgs = $$('#cond img').filter(i => i.complete && i.naturalWidth);
       if (!imgs.length) { toast('В условии нет картинок. Свою можно вставить на доску через Ctrl+V или перетащить.', 5000); return; }
-      bdInsert(imgs.map(i => i.currentSrc || i.src));
+      bdInsert(BD.task, imgs.map(i => i.currentSrc || i.src));
     } else if (id === 'bdLonger') {
       const sh = $('#bdSheet');
       BD.minH = Math.max(BD.minH, $('#bdCanvas').clientHeight) + Math.max(400, sh.clientHeight);
@@ -381,8 +382,8 @@
     });
   }
   /** Вставить картинки на доску: в точку (x, y) или в верх видимой части листа, одну под другой. */
-  async function bdInsert(srcs, x, y) {
-    if (!bdOpen() || !srcs.length) return;
+  async function bdInsert(task, srcs, x, y) {
+    if (!bdOpen() || task !== BD.task || !srcs.length) return;
     bdTextCommit();
     const sh = $('#bdSheet');
     let px = x != null ? x : 10, py = y != null ? y : sh.scrollTop + 10;
@@ -390,6 +391,7 @@
     for (const src of srcs.slice(0, 6)) {
       let d;
       try { d = await bdImageData(src); } catch (e) { toast('Эту картинку не получилось вставить — сохраните её на компьютер и перетащите файл на доску', 5000); continue; }
+      if (!bdOpen() || task !== BD.task) return;
       const maxW = Math.max(60, sh.clientWidth - 20 - px);
       const k = Math.min(1, maxW / d.w);
       const st = { k: 'img', x: px, y: py, iw: Math.round(d.w * k), ih: Math.round(d.h * k), src: d.data };
@@ -425,8 +427,9 @@
     const got = bdGrab(e.clipboardData);
     if (!got.files.length && !/<img/i.test(got.html)) return;            // обычный текст — не наше дело
     e.preventDefault();
+    const task = BD.task;
     const srcs = await bdSourcesOf(got);
-    if (srcs.length) bdInsert(srcs);
+    if (srcs.length) bdInsert(task, srcs);
   });
   $('#bdSheet').addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; $('#bdSheet').classList.add('drop'); });
   $('#bdSheet').addEventListener('dragleave', () => $('#bdSheet').classList.remove('drop'));
@@ -434,8 +437,9 @@
     e.preventDefault();
     $('#bdSheet').classList.remove('drop');
     const [x, y] = bdPos(e);
+    const task = BD.task;
     const srcs = await bdSourcesOf(bdGrab(e.dataTransfer));
-    if (srcs.length) bdInsert(srcs, Math.max(0, x - 20), Math.max(0, y - 20));
+    if (srcs.length) bdInsert(task, srcs, Math.max(0, x - 20), Math.max(0, y - 20));
     else toast('Перетащите картинку — например, рисунок из условия задания', 3500);
   });
 
@@ -560,15 +564,23 @@
     if (!bdOpen()) return;
     $$('#bdBtn').forEach(b => b.classList.add('on'));
     const t = pyTaskNow();
-    const id = t ? t.id : 'free';
+    const id = drawingScope(t);
     if (BD.task && BD.task.id === id) { bdRedraw(); return; }
     bdTextCommit();
     if (BD.task) bdSave();
-    BD.task = t ? { id: t.id, n: t.n } : { id: 'free' };
+    BD.drawing = null;
+    BD.task = { id, index: student ? BD_INDEX + '.' + student.sid : BD_INDEX };
     bdLoad(id);
     $('#bdTask').textContent = t ? `задание ${numLabel(t.n)}` : 'черновик';
     $('#bdSheet').scrollTop = 0;
     bdRedraw();
   }
-  window.addEventListener('beforeunload', () => { if (BD.saveT) bdSave(); });
+  window.addEventListener('pagehide', () => { if (bdOpen()) { bdTextCommit(); bdSave(); } });
+
+  function drawingScope(t, slide) {
+    const scope = slide || (t && pyDraftFor(t));
+    // Retain the original offline board keys. Signed-in drawings always have an owner.
+    if (!student && !SERVER && (!scope || scope.startsWith('training:'))) return t?.id || 'free';
+    return (student?.sid ?? 'local') + ':' + (scope || t?.id || 'free');
+  }
 

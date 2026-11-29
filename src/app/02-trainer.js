@@ -166,6 +166,7 @@
     s.due = score === 1 ? null : now + (CFG.retryTaskDays[score] || CFG.retryTaskDays[0]) * DAY;
     bump(P.nums, t.n, score, CFG.alphaNum);
     const e = { id: t.id, n: t.n, s: score, t: now };
+    e.assignment = o.silent ? o.assignment : (!o.exam && !o.tog && cur?.pyAssignment) || 0;
     e.v = o.provenance || (o.tog ? 'together' : o.hinted ? 'hinted' : o.blank || o.gaveUp ? 'unanswered' : repeat ? 'repeat' : score === 0.5 ? 'retry' : SERVER ? 'independent' : 'self_check');
     if (o.part != null && o.part !== score) e.p = o.part;
     if (repeat) e.r = 1;
@@ -255,19 +256,19 @@
       pend = null;
     };
     for (const row of rows) {
-      const [id, n, score, ts, reason, rk, part, grp, exam, blank, skip, provenance] = row;
+      const [id, n, score, ts, reason, rk, part, grp, exam, blank, skip, provenance, assignment] = row;
       const day = dayKey(ts);
       if (lastDay && day !== lastDay) { endGroup(); snapshotForecast(lastDay, ts - 1); }
       lastDay = day;
       const t = byId.get(id) || { id, n, topic: '' };   // задание могло пропасть из банка после пересборки
       const sc = score === 1 ? 1 : score === 0.5 ? 0.5 : 0;
-      const o = { now: ts, part: part == null ? null : part, exam: !!exam, blank: !!blank, silent: true, asg: reason === 'asg' || reason === 'work', src: reason === 'asg' || reason === 'work' ? reason : undefined, tog: reason === 'tog', skip: !!skip, provenance: provenance || 'unknown' };
+      const o = { now: ts, part: part == null ? null : part, exam: !!exam, blank: !!blank, silent: true, asg: reason === 'asg' || reason === 'work', src: reason === 'asg' || reason === 'work' ? reason : undefined, tog: reason === 'tog', skip: !!skip, assignment, provenance: provenance || 'unknown' };
       const g = grp && byId.get(grp);
       if (g && g.parts) {
-        if (pend && pend.g !== grp) endGroup();
+        if (pend && (pend.g !== grp || pend.assignment !== assignment || pend.parts.has(id))) endGroup();
         if (!pend) {
           const key = rk || topicKey(g), r = P.reviews[key];
-          pend = { g: grp, scores: [], rk: key, due: !!(r && isDue(r, ts)), parts: new Set(), last: ts };
+          pend = { g: grp, assignment, scores: [], rk: key, due: !!(r && isDue(r, ts)), parts: new Set(), last: ts };
         }
         recordStats(t, sc, ts, o);
         pend.scores.push(sc);
@@ -455,7 +456,8 @@
     }
     const files = filesHtml(t);
     const fav = favSet().has(t.id);
-    const note = prefs.notes[t.id] || '';
+    const noteKey = cur.why.type === 'asg' ? cur.pyDraft : t.id;
+    const note = prefs.notes[noteKey] || '';
 
     trainerEl.innerHTML = `
       <div class="task-head">
@@ -493,7 +495,7 @@
       </div>`}
       <div class="note-box" id="noteBox"${note ? '' : ' hidden'}>
         <label for="noteText">Заметка к заданию <span>сохраняется сама${SERVER ? ' и видна на любом устройстве' : ''}</span></label>
-        <textarea class="inp" id="noteText" maxlength="2000" rows="3" placeholder="Идея решения, где ошиблись, что повторить…">${esc(note)}</textarea>
+        <textarea class="inp" id="noteText" data-note-key="${esc(noteKey)}" maxlength="2000" rows="3" placeholder="Идея решения, где ошиблись, что повторить…">${esc(note)}</textarea>
       </div>`;
 
     updateTypeButton();
@@ -902,11 +904,11 @@
     cur.thinkUntil = Date.now() + thinkSec(t.n) * 1000;
     if (!SERVER) { localOpen(t); return; }
     const c = cur;
-    api('open', { task: t.id }).then(r => {
+    api('open', { task: t.id, assignment: c.why.a?.strict ? 0 : c.pyAssignment, generation: c.why.a?.strict ? undefined : c.assignmentGeneration }).then(r => {
       if (cur !== c || !r) return;
       if (r.think_left != null) cur.thinkUntil = Date.now() + r.think_left * 1000;
       if (r.trap) { cur.trap = r.trap; guardDecorate($('#cond'), r.trap); }     // ловушка «+K» для нейросетей
-      restoreTries(r.tries || {});
+      if (!c.why.a?.strict) restoreTries(r.tries || {});
     }).catch(() => { /* проверка всё равно пройдёт: сервер начнёт отсчёт с первого ответа */ });
   }
   /** Вернулись к заданию после неверной попытки (ушли к другому заданию подборки): попытка не сгорела —
@@ -934,14 +936,14 @@
       setFeedback('retry', 'Осталась одна попытка',
         '<div class="fb-note">Первая попытка по этому заданию уже была — исправь ответ и проверь ещё раз.</div>');
     }
-    pkPending.add(cur.task.id);
+    if (pkScope()) pkPending.add(cur.pyDraft);
     renderActions();
   }
   const thinkLeft = () => (cur && cur.thinkUntil ? Math.max(0, Math.ceil((cur.thinkUntil - Date.now()) / 1000)) : 0);
 
   function payloadFor(obj, extra) {
     const rk = cur.group ? cur.revKey : (cur.why.type === 'review' ? cur.why.r.key : '');
-    return Object.assign({ task: obj.id, reason: cur.why.type, rk, spent_ms: Date.now() - cur.started, away: cur.away || 0,
+    return Object.assign({ task: obj.id, assignment: cur.pyAssignment, generation: cur.assignmentGeneration, reason: cur.why.type, rk, spent_ms: Date.now() - cur.started, away: cur.away || 0,
       away_sec: Math.round(cur.awaySec || 0), back_sec: cur.backAt ? (Date.now() - cur.backAt) / 1000 : null, paste: cur.paste ? 1 : 0 }, extra);
   }
   async function callCheck(obj, extra) {              // может выбросить ошибку сети
@@ -983,6 +985,7 @@
   function armHidden(root, obj, onShown) {
     const el = root && root.querySelector('.hidden-ans');
     if (!el) return;
+    const owner = cur;
     const txt = el.querySelector('.ha-text'), btn = el.querySelector('.ha-btn');
     let iv = null;
     const tick = () => {
@@ -1004,7 +1007,7 @@
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       try {
-        const r = SERVER ? await api('reveal', { task: obj.id }) : localReveal(obj);
+        const r = SERVER ? await api('reveal', { task: obj.id, assignment: owner.pyAssignment, generation: owner.assignmentGeneration }) : localReveal(obj);
         if (!el.isConnected) return;
         if (r.hidden) {
           el.dataset.until = Date.now() + r.hidden.wait * 1000;
@@ -1063,7 +1066,7 @@
     if (!cur || cur.done || busy) return;
     const c = cur, task = c.task.id;
     try {
-      const h = await api('hint', { task });
+      const h = await api('hint', { task, assignment: c.pyAssignment, generation: c.assignmentGeneration });
       if (cur !== c || cur.done) return;
       cur.hints = (cur.hints || []).concat([h]);
       renderActions();
@@ -1356,22 +1359,22 @@
       return;
     }
     const t0 = pick.task;
-    if (cur && cur.task && cur.task.id !== t0.id && !pick.back) {
-      backStack.push(cur.task.id);
+    const a = pick.why.type === 'asg' ? pick.why.a : null;
+    const prevSet = cur?.why.a?.id;
+    if (cur && !pick.back && (cur.task.id !== t0.id || prevSet !== a?.id)) {
+      backStack.push({ id: cur.task.id, set: prevSet, at: cur.started });
       if (backStack.length > 50) backStack.shift();
     }
     const revKey = pick.why.type === 'review' ? pick.why.r.key : topicKey(t0);
     const rv = P.reviews[revKey];
-    const a = pick.why.type === 'asg' && pick.why.a;
-    let work = a && !a.course && !a.duel ? a : null;
-    if (work && !work.strict) {
-      const state = pkState(t0.id, pkFirst(work));
-      if (state && state[0] !== 'pend') work = null;    // новый разбор уже оценённой задачи
-    }
+    // Оценка может быть зачтена из общей тренировки. Открытие задания в работе
+    // всегда использует её собственный черновик, независимо от этой оценки.
+    const work = a && !a.course && !a.duel ? a : null;
+    const setScopeKey = a && !work ? String(a.id) : undefined;
     cur = {
       task: t0, why: pick.why, attempt: 0, answers: [], done: false, started: Date.now(),
-      pyAssignment: work ? work.id : 0,
-      pyDraft: work ? `work:${work.id}:${work.started || work.created}:${t0.id}` : trainingDraft(t0.id, pick.resume),
+      pyAssignment: work ? work.id : 0, assignmentGeneration: work?.created,
+      pyDraft: work ? workDraftKey(work, t0.id) : trainingDraft(t0.id, setScopeKey),
       revKey, revDue: !!(rv && isDue(rv, Date.now())),
       group: !!t0.parts,
       shape: t0.parts ? null : shapeOf(t0),
@@ -1387,9 +1390,9 @@
     renderTopbar();
   }
 
-  function next() {
+  function next(assignmentEntry) {
     abandonCurrent();
     if (cur) lastNum = cur.task.n;
-    show(pickNext(cur && cur.task.id));
+    show(pickNext(assignmentEntry === true ? null : cur?.task.id));
   }
 

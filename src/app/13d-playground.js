@@ -233,7 +233,10 @@
       paint.innerHTML = (language === 'cpp' ? highlightPlaygroundCpp(code.value) : highlightPy(code.value)) + '\n';
       syncEditorScroll(); updatePosition();
     }
-    function saveDraft() { writeJSON(draftKey(), { code: code.value, stdin: stdin.value }); }
+    function saveDraft(field, value) {
+      const key = draftKey();
+      writeJSON(key, {...readJSON(key), [field]: value});
+    }
     function setStatus(message, state = 'idle') {
       status.textContent = message;
       status.dataset.state = state;
@@ -275,7 +278,7 @@
     function openProgram(key) {
       if (key === language) return;
       editorViews.set(language, {start:code.selectionStart, end:code.selectionEnd, direction:code.selectionDirection, top:code.scrollTop, left:code.scrollLeft});
-      saveDraft(); stop(); language = key; writeJSON(owner + '.language', language); loadDraft();
+      stop(); language = key; writeJSON(owner + '.language', language); loadDraft();
     }
     function openSearchHit(item) {
       openProgram(item.dataset.pgHit);
@@ -321,7 +324,7 @@
       if (!code.value.trim()) { setStatus('Введите программу.'); code.focus(); return; }
       const ticket = ++generation, selected = file;
       const command = { type: 'run', code: code.value, stdin: stdin.value };
-      saveDraft(); output.textContent = ''; output.dataset.hint = ''; showPane('output'); controls(true);
+      output.textContent = ''; output.dataset.hint = ''; showPane('output'); controls(true);
       const name = playgroundLanguages[language].name;
       setStatus(language === 'cpp' ? 'Подготовка C++…' : 'Подготовка Python…', 'busy');
       deadline(150000, 'Среда не успела запуститься. Повторите запуск.');
@@ -355,11 +358,11 @@
         if (generation === ticket) stop(err.message || 'Не удалось запустить программу.');
       }
     }
-    code.addEventListener('input', () => { paintCode(); saveDraft(); showMatches(); });
+    code.addEventListener('input', () => { paintCode(); saveDraft('code', code.value); showMatches(); });
     code.addEventListener('scroll', syncEditorScroll);
     const onSelection = () => { if (document.activeElement === code) updatePosition(); };
     document.addEventListener('selectionchange', onSelection);
-    stdin.addEventListener('input', saveDraft);
+    stdin.addEventListener('input', () => saveDraft('stdin', stdin.value));
     query.addEventListener('input', () => { searchLimits.cpp = searchLimits.python = pageSize; showMatches(); });
     explorerButton.addEventListener('click', () => toggleSide('explorer'));
     searchButton.addEventListener('click', () => toggleSide('search'));

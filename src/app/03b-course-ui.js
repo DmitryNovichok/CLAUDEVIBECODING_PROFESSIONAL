@@ -159,7 +159,7 @@
     const sl = appState.DECK.slides;
     appState.deckI = Math.max(0, Math.min(appState.deckI, sl.length - 1));
     box.querySelector('.crs-stage').innerHTML = slideHtml(sl[appState.deckI], appState.deckI);
-    if (MARK.on || MARK.strokes.has(`deck:${appState.DECK.n}:${appState.deckI}`)) markAttach();   // рисунок этого слайда
+    markAttach();
     box.querySelector('.crs-count').textContent = `${appState.deckI + 1} / ${sl.length}`;
     const chapters = $('#crsChapter');
     if (chapters) {
@@ -341,27 +341,19 @@
     </div>`;
     window.scrollTo(0, 0);
   }
-  /** Код со слайда — в окно Python: можно запустить и поменять. */
+  function courseSlideProgram(ref) {
+    const [i, k = 0] = String(ref).split(':').map(Number), deck = appState.DECK;
+    const slide = deck?.slides[i], block = slide?.blocks ? slide.blocks[k] : slide;
+    if (!block?.code) return null;
+    const label = deck.pyc ? deck.label + ' · пример' : `курс · №${deck.n}`;
+    return { id: `${deck.pyc ? 'pyc' : 'course'}:${deck.n}:${i}:${k}`, n: 0, pyc: true,
+      label, starter: block.code, att: (block.files || slide.files || []).map(f => ({name: f.name, href: f.url})) };
+  }
   function slideToPy(ref) {
-    const [i, k] = String(ref).split(':').map(Number);
-    const sl = appState.DECK && appState.DECK.slides[i];
-    const code = sl && (sl.blocks ? (sl.blocks[k || 0] || {}).code : sl.code);
-    if (!code) return;
-    if (appState.DECK.pyc) {                       // пример курса программирования: его файлы — рядом с кодом
-      appState.PYC_PY = { id: `pyc:${appState.DECK.n}:${i}:${k || 0}`, n: 0, pyc: true, label: appState.DECK.label + ' · пример',
-        att: (sl.files || []).map(f => ({ name: f.name, href: f.url })) };
-    }
-    if (appState.DECK.pyc && pyOpen()) pySync(); else togglePy(true);
-    const ta = $('#pyCode');
-    ta.value = code;
-    $('#pyTask').textContent = appState.DECK.pyc ? appState.DECK.label + ' · пример' : `курс · №${appState.DECK.n}`;
-    if (!appState.DECK.pyc) {                      // урок курса: файлы данных слайда кладём рядом с кодом — open('24.txt') работает
-      const files = (sl.blocks ? (sl.blocks[k || 0] || {}).files : null) || sl.files || [];
-      PY.task = files.length ? { id: `course:${appState.DECK.n}:${i}:${k || 0}`, n: 0, pyc: true, label: `курс · №${appState.DECK.n}`,
-        att: files.map(f => ({ name: f.name, href: f.url })) } : null;
-      $('#pyFiles').innerHTML = files.length ? 'Файлы рядом с кодом: ' + files.map(f => `<code>open('${esc(f.name)}')</code>`).join(' ') : '';
-    }
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const program = courseSlideProgram(ref);
+    if (!program) return;
+    appState.PYC_PY = program;
+    if (pyOpen()) pySync(); else togglePy(true);
   }
   document.addEventListener('keydown', e => {
     if (!appState.courseShown || !appState.DECK || !$('#crsDeck') || e.target.closest('input, textarea, select')) return;

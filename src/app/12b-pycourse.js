@@ -183,7 +183,7 @@
       ${li + 1 < d.levels ? `<p class="fm-note">${li + 1 < m.open ? '🔓 Следующий уровень уже открыт.' : `Решите ${lv.need} ${plural(lv.need, 'задачу', 'задачи', 'задач')} — откроется уровень ${li + 2}.`}</p>` : ''}
       <nav class="learning-tasks" aria-label="Задачи урока">${lv.tasks.map((t, i) => `<button type="button" class="btn${t.id === PYC_FOCUS ? ' primary' : ''}" data-pyc-focus="${esc(t.id)}" aria-pressed="${t.id === PYC_FOCUS}">${t.ok ? '✓ ' : ''}${i + 1}. ${esc(t.h)}</button>`).join('')}</nav>
       <div class="pyc-tasks">${lv.tasks.filter(t => t.id === PYC_FOCUS).map(t => pycTaskHtml(t, lv.tasks.indexOf(t))).join('')}</div>
-      <p class="fm-note">Прогресс задач хранится в аккаунте. Код и место остановки — в этом браузере.</p>
+      <p class="fm-note">В аккаунте сохраняются прогресс и код, отправленный на проверку. Незавершённые правки и место остановки сохраняются в этом браузере.</p>
       ${li + 1 < d.levels && li + 1 < m.open ? `<button type="button" class="btn primary pyc-next" data-pyc-lv="${mid}:${li + 1}">Уровень ${li + 2}: ${esc(m.levels[li + 1].title)} →</button>` : ''}
     </div>`;
     if (has) renderDeck();
@@ -210,7 +210,7 @@
         <button type="button" class="btn" data-learning-lab="task" data-task="${esc(t.id)}">По шагам в лаборатории</button>
         ${t.practice ? `<button type="button" class="btn" data-pyc-tests="${esc(t.id)}">Проверить код на ${t.practice.cases.length} примерах</button>` : ''}
         ${graded ? '' : `<form class="pyc-form" data-pyc-form="${esc(t.id)}" autocomplete="off">
-          <input class="inp pyc-ans" maxlength="300" placeholder="${t.ok ? 'Решено ✓' : 'Ответ'}" value="${t.ok && t.ans ? esc(t.ans) : ''}"${t.ok ? ' readonly' : ''}>
+          <input class="inp pyc-ans" maxlength="300" placeholder="${t.ok ? 'Решено ✓' : 'Ответ'}" value="${esc(t.ok ? t.ans || '' : readJSON(codeKey('pyc-answer:' + t.id)) ?? '')}"${t.ok ? ' readonly' : ''}>
           ${t.ok ? '' : '<button type="submit" class="btn primary">Проверить</button>'}
         </form>`}
         <span class="pyc-msg" aria-live="polite"></span>
@@ -228,25 +228,22 @@
   }
   const pycTask = id => PYC_L && PYC_L.level.tasks.find(t => t.id === id);
   function pycPyTask(t, label) {
-    return { id: 'pyc:' + t.id, n: PYC_L.n || 0, pyc: true, label, att: (t.files || []).map(f => ({ name: f.name, href: f.url })) };
+    return { id: 'pyc:' + t.id, n: PYC_L.n || 0, pyc: true, label,
+      starter: t.submitted_code ?? t.practice?.starter ?? '', stdin: t.practice?.stdin ?? '',
+      att: (t.files || []).map(f => ({ name: f.name, href: f.url })) };
   }
-  /** Редактор Python для задачи курса: файлы задачи уже лежат рядом с кодом. */
-  function pycOpenPy(id, code) {
+  function pycOpenPy(id, solution) {
     const t = pycTask(id);
     if (!t) return;
-    const alreadyEditing = pyOpen() && PY.task?.id === 'pyc:' + id;
     const k = PYC_L.level.tasks.indexOf(t) + 1;
-    appState.PYC_PY = pycPyTask(t, `${pycLabel(PYC_L)} · ур. ${PYC_L.l + 1} · задача ${k}`);
+    const program = pycPyTask(t, `${pycLabel(PYC_L)} · ур. ${PYC_L.l + 1} · задача ${k}`);
+    if (solution != null) {
+      program.id = 'pyc-solution:' + id;
+      program.label += ' · разбор';
+      program.starter = solution;
+    }
+    appState.PYC_PY = program;
     if (pyOpen()) pySync(); else togglePy(true);
-    if (t.practice && !alreadyEditing) {
-      $('#pyIn').value = t.practice.stdin;
-      if (code == null && readCode('pyc:' + id) == null) code = t.practice.starter || '';
-    }
-    if (code != null) {
-      const ta = $('#pyCode');
-      ta.value = code;
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    }
   }
   async function pycCheck(id, form) {
     const inp = form.querySelector('.pyc-ans');
@@ -254,7 +251,7 @@
     if (!answer) { inp.focus(); return; }
     const pid = 'pyc:' + id;
     const code = PY.task && PY.task.id === pid ? $('#pyCode').value : readCode(pid);
-    return pycSubmit(id, form, { answer, code: code || '' });
+    return pycSubmit(id, form, code == null ? {answer} : {answer, code});
   }
   async function pycSubmit(id, form, data) {
     const box = form.closest('.pyc-task'), msg = box.querySelector('.pyc-msg');
@@ -289,6 +286,7 @@
       t.ok = true;
       t.ans = r.ans;
       if (t.worksheet) writeJSON(pycSheetKey(t), null);
+      if (data.answer) writeJSON(codeKey('pyc-answer:' + id), null);
       if (t.practice?.graded && PY.task?.id === 'pyc:' + id) $('#pycDockStatus').textContent = 'Все наборы пройдены. Задача зачтена.';
       toast(r.opened ? 'Верно. Открыт следующий уровень' : '✅ Верно!', r.opened ? 4000 : 2000);
       if (r.opened) { await pycLoad().catch(() => {}); }
@@ -343,7 +341,11 @@
     pycCheck(f.dataset.pycForm, f);
   });
   trainerEl.addEventListener('input', e => {
-    if (e.target.matches('.pyc-ans')) { const m = e.target.closest('.pyc-task').querySelector('.pyc-msg'); m.textContent = ''; m.className = 'pyc-msg'; }
+    if (e.target.matches('.pyc-ans')) {
+      const box = e.target.closest('[data-pyc-task]'), msg = box.querySelector('.pyc-msg');
+      writeJSON(codeKey('pyc-answer:' + box.dataset.pycTask), e.target.value);
+      msg.textContent = ''; msg.className = 'pyc-msg';
+    }
   });
   /** Учитель задал пароль, закрыл курс всем или выключил его — замок и экран курса обновляются сразу. */
   function refreshLearningAccess(changed, pythonSettings) {

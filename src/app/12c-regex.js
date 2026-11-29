@@ -44,6 +44,20 @@ except (ValueError, OverflowError, RecursionError) as exc:
       <div class="pyc-re-spans">${parts.join(' ') || 'Совпадений нет'}</div>`;
   }
 
+  function pycRegexPattern(t) {
+    const local = readCode('pyc-re:' + t.id);
+    if (local !== null) return local;
+    // Submissions made by the regex editor contain a JSON-quoted pattern inside re.compile().
+    const prefix = 'import re\npattern = re.compile(', code = t.submitted_code || '';
+    if (code.startsWith(prefix) && code.endsWith(')')) {
+      try {
+        const pattern = JSON.parse(code.slice(prefix.length, -1));
+        if (typeof pattern === 'string') return pattern;
+      } catch { /* ordinary Python submissions need no conversion */ }
+    }
+    return '';
+  }
+
   function pycRegexHtml(t) {
     const spec = t.regex, example = spec.samples[0];
     const method = {finditer: 're.finditer · m.span()', overlap: 're.finditer · m.span(1)', fullmatch: 're.fullmatch'}[spec.mode];
@@ -51,12 +65,12 @@ except (ValueError, OverflowError, RecursionError) as exc:
       <div class="pyc-re-example"><b>Ожидаемые совпадения</b>${pycRegexRanges(example, spec.example_spans)}</div>
       <fieldset><label>Шаблон Python re <small>${method}</small>
         <input class="inp" data-re-pattern maxlength="240" spellcheck="false" autocapitalize="off" required
-          aria-describedby="re-pattern-help-${esc(t.id)}" value="${esc(readCode('pyc-re:' + t.id) || '')}"></label>
+          aria-describedby="re-pattern-help-${esc(t.id)}" value="${esc(pycRegexPattern(t))}"></label>
         <small id="re-pattern-help-${esc(t.id)}">Введи содержимое строки <code>r'…'</code> без кавычек.</small>
         <div class="pyc-re-actions"><button type="submit" class="btn primary">Проверить шаблон</button>
           <button class="btn" type="button" data-re-stop hidden>Остановить</button></div>
         <details class="pyc-more"><summary>Попробовать на своей строке</summary>
-          <label>Текст для поиска<textarea class="inp" data-re-text rows="2" maxlength="160" spellcheck="false" autocapitalize="off">${esc(example)}</textarea></label>
+          <label>Текст для поиска<textarea class="inp" data-re-text rows="2" maxlength="160" spellcheck="false" autocapitalize="off">${esc(readJSON(codeKey('pyc-re-text:' + t.id)) ?? example)}</textarea></label>
           <button class="btn" type="button" data-re-preview>Показать совпадения</button></details>
       </fieldset>
       <div class="pyc-msg" aria-live="polite">${t.ok ? 'Задача зачтена. Можно попробовать другой шаблон.' : ''}</div>
@@ -144,5 +158,6 @@ except (ValueError, OverflowError, RecursionError) as exc:
     if (!form) return;
     if (form.contains(PYC_TEST?.button || null)) pycStopTests();
     form.querySelector('.pyc-msg').textContent = '';
+    if (e.target.matches('[data-re-text]')) writeJSON(codeKey('pyc-re-text:' + form.dataset.pycRegex), e.target.value);
     if (e.target.matches('[data-re-pattern]')) writeCode('pyc-re:' + form.dataset.pycRegex, e.target.value);
   });

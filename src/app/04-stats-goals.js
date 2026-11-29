@@ -287,7 +287,7 @@
       ui.asg = asgId;
       save();
       renderSidebar();
-      next();
+      next(true);
       return;
     }
     if (s === 'fav' && !prefs.fav.length) {
@@ -461,7 +461,6 @@
     renderSidebar();
   }
 
-  let noteTimer = null;
   function saveNote(id, text) {
     text = text.slice(0, 2000);
     if (text.trim()) prefs.notes[id] = text;
@@ -501,23 +500,36 @@
   }
 
   /** Открыть прошлое задание (из истории или кнопкой «←»), чтобы решить его ещё раз. */
-  function openPast(id, back) {
+  function openPast(id, back, setId, openedAt) {
     const gid = partToGroup.get(id) || id;
     const t = byId.get(gid);
     if (!t) { toast('Этого задания больше нет в банке'); return; }
+    const previousSet = setId != null ? asgOf(setId) : null;
+    if (setId != null && (!previousSet?.tasks.includes(t.id) || openedAt < Math.floor(previousSet.created * 1000))) {
+      toast('Эта работа больше недоступна.');
+      return false;
+    }
     if (!leaveExam()) return;
     if (isNarrow()) setSideOpen(false);
     abandonCurrent();
     if (cur) lastNum = cur.task.n;
-    // выбрана сданная (или не начатая) самостоятельная — show() показал бы её экран результата вместо задания
-    if (wkScope() && !wkLive()) { ui.scope = scopeOf(t.n); save(); }
-    show({ task: t, why: { type: 'history', last: (P.tasks[gid] || {}).last }, back });
+    if (previousSet && !wkLive()) {
+      ui.scope = 'asg';
+      ui.asg = previousSet.id;
+      save();
+      show({ task: t, why: { type: 'asg', a: previousSet }, back });
+    } else {
+      if (ui.scope === 'asg' && !wkLive()) { ui.scope = scopeOf(t.n); save(); }
+      show({ task: t, why: { type: 'history', last: (P.tasks[gid] || {}).last }, back });
+    }
     renderSidebar();
+    return true;
   }
   function goBack() {
     while (backStack.length) {
-      const id = backStack.pop();
-      if (!cur || id !== cur.task.id) { openPast(id, true); return; }
+      const { id, set, at } = backStack.pop();
+      if (cur && id === cur.task.id && set === cur.why.a?.id) continue;
+      if (openPast(id, true, set, at)) return;
     }
   }
 
@@ -605,7 +617,7 @@
         <span class="num-badge sm${badgeCls(e.n)}">${numLabel(e.n)}</span>
         <span class="hist-snip">${e.a && histFilter !== 'asg' ? '<span class="hist-asg" title="Из подборки учителя">📚</span> ' : ''}${t ? esc(plainText(t) || [clusterName(t) || t.topic, t.sn ? '#' + t.sn : ''].filter(Boolean).join(' · ')) : '<span class="fm-muted">задание удалено из банка</span>'}</span>
         <span class="chip ${cls}">${txt}</span>
-        ${t ? `<button type="button" class="btn hist-open" data-open="${esc(e.id)}">Открыть</button>` : '<span></span>'}
+        ${t ? `<button type="button" class="btn hist-open" data-open="${esc(e.id)}"${e.assignment > 0 ? ` data-work="${esc(e.assignment)}" data-when="${esc(e.t)}"` : ''}>Открыть</button>` : '<span></span>'}
       </div>`;
     }).join('');
     $('#scopeInfo').innerHTML = '<span class="scope-title">История</span>';
@@ -629,6 +641,9 @@
     if (hf) { histFilter = hf.dataset.hf; histLimit = 100; renderHistory(); return; }
     if (e.target.closest('[data-hmore]')) { histLimit += 100; renderHistory(); return; }
     const ho = e.target.closest('[data-open]');
-    if (ho) { openPast(ho.dataset.open); navPush({ v: 'past', id: ho.dataset.open }); }   // «Назад» вернёт в историю
+    if (ho) {
+      const id = ho.dataset.open, set = Number(ho.dataset.work) || undefined, at = Number(ho.dataset.when) || undefined;
+      if (openPast(id, false, set, at)) navPush({ v: 'past', id, set, at });
+    }
   });
 

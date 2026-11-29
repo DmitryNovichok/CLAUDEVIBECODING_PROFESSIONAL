@@ -596,16 +596,16 @@ class ServerTest(unittest.TestCase):
         a = self.req("GET", "/api/assignments", token=tok)[1]["assignments"][0]
         self.assertEqual((a["kind"], a.get("strict"), a["score"]["tried"], a["score"]["grade"]), ("practice", None, 0, None))
         pid5, pid6, pid27 = (server.APP.bank.pid(x) for x in ("b:5", "b:6", "b:27"))
-        self.req("POST", "/api/open", {"task": pid5}, tok)
-        st, r = self.check(tok, pid5, answer="12", reason="asg")
+        self.req("POST", "/api/open", {"assignment": aid, "task": pid5}, tok)
+        st, r = self.check(tok, pid5, answer="12", reason="asg", assignment=aid)
         self.assertEqual(st, 200)
         self.assertTrue(r["correct"])                                       # проверка сразу — не как в самостоятельной
-        self.req("POST", "/api/open", {"task": pid6}, tok)
-        self.check(tok, pid6, answer="1", reason="asg")
-        self.check(tok, pid6, answer="7", reason="asg")                     # со второй попытки — половина
-        self.req("POST", "/api/open", {"task": pid27}, tok)
-        self.check(tok, pid27, answer="1 1", reason="asg")
-        self.check(tok, pid27, answer="2 2", reason="asg")                  # не решил — 0
+        self.req("POST", "/api/open", {"assignment": aid, "task": pid6}, tok)
+        self.check(tok, pid6, answer="1", reason="asg", assignment=aid)
+        self.check(tok, pid6, answer="7", reason="asg", assignment=aid)                     # со второй попытки — половина
+        self.req("POST", "/api/open", {"assignment": aid, "task": pid27}, tok)
+        self.check(tok, pid27, answer="1 1", reason="asg", assignment=aid)
+        self.check(tok, pid27, answer="2 2", reason="asg", assignment=aid)                  # не решил — 0
         sc = self.req("GET", "/api/assignments", token=tok)[1]["assignments"][0]["score"]
         self.assertEqual((sc["tried"], sc["ok"], sc["half"], sc["bad"], sc["pct"], sc["grade"], sc["final"]), (3, 1, 1, 1, 50, 3, True))
         st, live = self.admin("GET", f"/api/admin/asg/live?id={aid}")

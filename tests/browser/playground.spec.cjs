@@ -102,6 +102,27 @@ test('mobile banner, language drafts and input survive navigation within the pup
   await expect(page.locator('#pg-source')).not.toHaveValue('print("мой черновик")');
 });
 
+test('changing a language in an older tab keeps newer code and independent stdin edits', async ({page, context}) => {
+  await seedBrowser(context, fixture);
+  // A remembered login shares this pupil's local drafts between tabs.
+  await context.addInitScript(pupil => {
+    if (window === window.top) localStorage.setItem('egeTrainer.student.v1', JSON.stringify({...pupil, at: Date.now()}));
+  }, fixture.student);
+  const other = await context.newPage();
+  for (const tab of [page, other]) {
+    await tab.goto(fixture.origin + '/');
+    await tab.locator('[data-open-playground]').click();
+    await tab.locator('[data-pg-lang="cpp"]').click();
+  }
+  const code = 'int main() { return 17; }';
+  await page.locator('#pg-source').fill(code);
+  await other.locator('#pg-stdin').fill('17');
+  await other.locator('[data-pg-lang="python"]').click();
+  await other.locator('[data-pg-lang="cpp"]').click();
+  await expect(other.locator('#pg-source')).toHaveValue(code);
+  await expect(other.locator('#pg-stdin')).toHaveValue('17');
+});
+
 for (const [theme, width] of [['light', 1366], ['dark', 1366], ['dark', 320]]) {
   test('editor tabs, syntax and console in ' + theme + ' theme at ' + width + 'px', async ({page,context}, testInfo) => {
     await page.setViewportSize({width,height:820});

@@ -67,6 +67,12 @@
     }
     return items;
   }
+  function examPythonDraft(exam, taskId) {
+    if (!exam?.id || exam.items[exam.cur]?.id !== taskId) return null;
+    const occurrence = exam.items.slice(0, exam.cur).filter(item => item.id === taskId).length;
+    // Первый экземпляр сохраняет ключ прежних версий, в том числе после перезагрузки страницы.
+    return occurrence ? `exam-slot:${exam.id}:${occurrence}:${taskId}` : `exam:${exam.id}:${taskId}`;
+  }
   const examKeys = t => (t.parts ? t.parts.map(p => p.id) : [t.id]);
   const hasExamAnswer = x => {
     const t = byId.get(x.id);
@@ -124,16 +130,19 @@
   async function beginExam(kege) {
     const started = Date.now();
     let items = SERVER ? [] : pickVariant();
-    let id = 'local-' + Date.now(), limit = RULES.exam_sec;
+    let id, limit = RULES.exam_sec;
     if (SERVER) {
       try {
         const r = await api('exam/start', {});
         id = r.exam_id;
         limit = r.limit || limit;
         // вариант собирает сервер: проверяются и показываются ответы только выданных заданий
-        items = (r.items || []).filter(x => byId.get(x.id)).map(x => ({ id: x.id, n: byId.get(x.id).n, trap: x.trap || null }));
+        items = (r.items || []).flatMap((x, slot) => {
+          const task = byId.get(x.id);
+          return task ? [{ id: x.id, n: task.n, trap: x.trap || null, slot }] : [];
+        });
       } catch (e) { netError(e); return; }
-    }
+    } else id = 'local-' + (window.crypto?.randomUUID?.() || started + '-' + Math.random());
     if (!items.length) { toast('В банке нет заданий для варианта'); return; }
     abandonCurrent();
     leaveCourse();                         // со страницы «Мои варианты» — прямо в вариант
@@ -284,13 +293,14 @@
   }
 
   function renderExam() {
+    const exam = EX;
     const all = EX.items.map(x => byId.get(x.id)).filter(Boolean);
-    if (needHtml(all)) { htmlWait(all, () => { if (EX.items.length) renderExam(); }); return; }   // условия всего варианта — разом
-    if (EX.kege) return renderKege();
-    document.body.classList.remove('kege-on');
+    if (needHtml(all)) { htmlWait(all, () => { if (EX === exam && examShown) renderExam(); }); return; }
     const it = EX.items[EX.cur];
     const t = byId.get(it.id);
     if (!t) { EX.items.splice(EX.cur, 1); EX.cur = 0; saveExam(); if (EX.items.length) renderExam(); return; }
+    if (EX.kege) return renderKege();
+    document.body.classList.remove('kege-on');
     const last = EX.cur === EX.items.length - 1;
     const nav = EX.items.map((x, i) => `<button type="button" class="ex-nav-btn${i === EX.cur ? ' on' : ''}${answeredItem(x) ? ' done' : ''}${HAS_GROUPS && x.n === 19 ? ' wide' : ''}" data-i="${i}" title="Задание ${numLabel(x.n)}${answeredItem(x) ? ' — есть ответ' : ''}">${numLabel(x.n)}</button>`).join('');
     const answerHtml = t.parts
@@ -370,21 +380,27 @@
     const left = EX.items.filter(x => !answeredItem(x)).length;
     const unsaved = EX.kege && kgDirty() ? 'Ответ на текущее задание не сохранён и не засчитается. ' : '';
     if (!auto && !confirm(unsaved + (left ? `Без ответа заданий: ${left}. Завершить вариант и узнать результат?` : 'Завершить вариант и узнать результат?'))) return;
-    EX.finishing = true;
+    const done = EX;
+    done.finishing = true;
     clearTimeout(exSaveTimer);
     const list = examAnswerList();
     let res;
     try {
-      res = SERVER ? await api('exam/finish', { exam_id: EX.id, answers: list }) : localExamResult(list);
+      if (SERVER) {
+        await pyFlushBeforeFinish(done.deadline);
+        if (EX !== done) return;
+        res = await api('exam/finish', { exam_id: done.id, answers: list });
+        if (EX !== done) return;
+      } else res = localExamResult(list);
       if (res && res.expired) toast('Время вышло. Учтены ответы, сохранённые на сервере до окончания варианта', 6000);
       if (res && res.game) setTimeout(() => onGame(res.game), 800);
     } catch (e) {
-      EX.finishing = false;
+      if (EX !== done) return;
+      done.finishing = false;
       netError(e);
       return;
     }
     clearInterval(exTimer);
-    const done = EX;
     EX = null;
     examShown = false;
     document.body.classList.remove('kege-on');
@@ -628,14 +644,7 @@
       if (st) st.textContent = `отвечено ${EX.items.filter(answeredItem).length} из ${EX.items.length}`;
       return;
     }
-    if (e.target.id === 'noteText' && cur) {
-      const id = cur.task.id, text = e.target.value;
-      clearTimeout(noteTimer);
-      noteTimer = setTimeout(() => saveNote(id, text), 600);
-    }
-  });
-  trainerEl.addEventListener('focusout', e => {
-    if (e.target.id === 'noteText' && cur) { clearTimeout(noteTimer); saveNote(cur.task.id, e.target.value); }
+    if (e.target.id === 'noteText') saveNote(e.target.dataset.noteKey, e.target.value);
   });
 
   $('#scopeInfo').addEventListener('click', e => { if (e.target.id === 'exQuit') quitExam(); });

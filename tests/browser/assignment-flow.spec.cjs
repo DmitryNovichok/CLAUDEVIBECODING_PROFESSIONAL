@@ -96,24 +96,25 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
       expect(profile.body.name).toBe(pupilName);
     });
 
-    await test.step('An ordinary solution stays in history but a repeat starts with empty Python', async () => {
+    await test.step('An ordinary solution remains available when the pupil returns to the same exercise', async () => {
       await pupil.locator('[data-hub-n="5"]').click();
       await pupil.locator('#pyBtn').click();
       await pupil.locator('#pyCode').fill('print("ordinary lesson")');
       await pupil.locator('#answerInputs input').fill('12');
-      const sent = posted(pupil, '/api/solution');
+      const sent = pupil.waitForResponse(response => {
+        const request = response.request();
+        return new URL(response.url()).pathname === '/api/solution' && request.method() === 'POST'
+          && !request.postDataJSON().draft;
+      });
       await pupil.locator('#checkBtn').click();
       const attachment = await sent;
       expect(attachment.status()).toBe(200);
       expect(attachment.request().postDataJSON().assignment).toBe(0);
       await expect(pupil.locator('#feedback')).toContainText('Верно!');
-      // Browser data from before attempt-specific drafts must also be ignored.
-      await pupil.evaluate(({sid, task}) => localStorage.setItem('egeshka.code.' + sid + '.' + task, 'print("old draft")'),
-        {sid: pupilId, task: fixture.task});
       await pupil.reload();
       await pupil.locator('[data-hub-n="5"]').click();
       await pupil.locator('#pyBtn').click();
-      await expect(pupil.locator('#pyCode')).toHaveValue('');
+      await expect(pupil.locator('#pyCode')).toHaveValue('print("ordinary lesson")');
     });
 
     await test.step('Teacher puts the invited pupil into the class and issues real work', async () => {
@@ -152,6 +153,9 @@ test('teacher invitation and assignment reach a new pupil, survive reload and pr
     });
 
     await test.step('Pupil submits an answer; the UI waits for the real server acknowledgement', async () => {
+      // Even an old task-wide browser draft must not leak into the new independent work.
+      await pupil.evaluate(({sid, task}) => localStorage.setItem('egeshka.code.' + sid + '.' + task, 'print("old draft")'),
+        {sid: pupilId, task: fixture.task});
       await pupil.reload();
       await pupil.locator('[data-tile-key="asg"]').click();
       const card = pupil.locator(`[data-assignment="${assignmentId}"]`);

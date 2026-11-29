@@ -1,7 +1,7 @@
   // ------------------------------------------------------------ задания от учителя
   let ASG = [], ASG_IN_CLASS = false;
   let ASG_ERROR = false, asgLoadVersion = 0;
-  function resetAssignments() { ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false; ++asgLoadVersion; }
+  function resetAssignments() { pkPending.clear(); backStack.length = 0; ASG = []; ASG_IN_CLASS = false; ASG_ERROR = false; ++asgLoadVersion; }
   const fmtDay = ms => { const d = new Date(ms); return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`; };
   function asgOf(id) { return ASG.find(a => a.id === id) || (COURSE_OK && courseSet(id)) || null; }
   /** Нерешённые задания подборки: по данным сервера и по ответам, данным уже на этой странице. */
@@ -12,6 +12,7 @@
     const since = (a.created || 0) * 1000;
     const until = Math.min(a.closed || Infinity, a.due || Infinity) * 1000;
     for (const e of P.log) {
+      if (!a.duel && !a.course && e.assignment !== a.id) continue;
       if ((e.s > 0 || a.duel) && e.t >= since && e.t <= until && !e.b && !e.x) done.add(e.id);
     }
     for (const id of a.tasks) {
@@ -427,9 +428,14 @@
     $('#wkStart').addEventListener('click', async e => {
       e.target.disabled = true;
       wkFullscreen();                         // полный экран — только по нажатию пользователя
-      try { wkApply(a, await api('asg/start', { id: a.id })); } catch (err) { e.target.disabled = false; netError(err); return; }
+      const sid = student?.sid;
+      let state;
+      try { state = await api('asg/start', { id: a.id }); } catch (err) { e.target.disabled = false; netError(err); return; }
+      const current = asgOf(a.id);
+      if (student?.sid !== sid || !current || current.created !== a.created) return;
+      wkApply(current, state);
       closeForecast();
-      wkEnter(a);
+      wkEnter(current);
     });
   }
   function wkEnter(a) {
@@ -441,7 +447,7 @@
     save();
     renderSidebar();
     if (a.result || a.closed) { abandonCurrent(); cur = null; wkDoneScreen(); return; }
-    next();
+    next(true);
     wkWatch();
     wkPop('Ответ можно изменить один раз. Код из окна Python прикрепится, когда ты сдашь ответ.');
   }
@@ -469,6 +475,7 @@
   // Как в варианте: можно перейти к любому заданию и вернуться. Ушёл после неверной попытки — она сохраняется
   // (сервер помнит), вернёшься — исправишь ответ со второй попытки. Оценка — по первому итогу задания.
   const pkPending = new Set();
+  const workDraftKey = (a, id) => `work:${a.id}:${a.started || a.created}:${id}`;
   const pkScope = () => {
     if (ui.scope !== 'asg' || examShown || courseShown || !cur || (cur.why || {}).type !== 'asg') return null;
     const a = asgOf(ui.asg);
@@ -478,27 +485,28 @@
   function pkFirst(a) {
     const since = (a.created || 0) * 1000, first = new Map();
     const until = Math.min(a.closed || Infinity, a.due || Infinity) * 1000;
-    for (const e of P.log) if (e.t >= since && e.t <= until && !e.b && !e.x && !first.has(e.id)) first.set(e.id, e.s);
+    for (const e of P.log) if (e.assignment === a.id && e.t >= since && e.t <= until && !e.b && !e.x && !first.has(e.id)) first.set(e.id, e.s);
     const items = (a.score && a.score.items) || {};
     for (const k of Object.keys(items)) if (items[k] != null && !first.has(k)) first.set(k, items[k]);
     return first;
   }
-  function pkState(id, first) {
+  function pkState(id, first, work) {
+    const pending = pkPending.has(workDraftKey(work, id));
     const t = byId.get(id);
     const mark = sc => (sc >= 1 ? ['ok', '✓ верно'] : sc > 0 ? ['half', '½ со 2-й'] : ['bad', '✗ неверно']);
     if (t && t.parts) {
       const v = t.parts.map(p => first.get(p.id));
       if (v.every(x => x != null)) return mark(Math.min(...v));
-      if (v.some(x => x != null) || pkPending.has(id)) return ['pend', 'не до конца'];
+      if (v.some(x => x != null) || pending) return ['pend', 'не до конца'];
       return null;
     }
     if (first.has(id)) return mark(first.get(id));
-    return pkPending.has(id) ? ['pend', '1 попытка'] : null;
+    return pending ? ['pend', '1 попытка'] : null;
   }
   function pkNavHtml(a) {
     const first = pkFirst(a), now = cur ? cur.task.id : null;
     return `<nav class="ex-nav wk-nav pk-nav" id="pkNav" aria-label="Задания подборки">${a.tasks.map((id, i) => {
-      const t = byId.get(id), st = pkState(id, first);
+      const t = byId.get(id), st = pkState(id, first, a);
       const label = st ? st[1] : t ? '№' + numLabel(t.n) : '';
       return `<button type="button" class="ex-nav-btn${id === now ? ' on' : ''}${st ? ' ' + st[0] : ''}" data-pk-go="${esc(id)}"
         title="Задание ${i + 1}${t ? ` · №${numLabel(t.n)}` : ''}${st ? ' — ' + st[1] : ' — ещё не решено'}"><b>${i + 1}</b><small>${label}</small></button>`;
@@ -514,8 +522,8 @@
     const a = pkScope(), t = byId.get(id);
     if (!a || !t || (cur && cur.task.id === id)) return;
     // не «бросаем» задание: неверная попытка остаётся на сервере, вернёмся — продолжим с неё
-    if (cur && !cur.done && cur.attempt > 0) pkPending.add(cur.task.id);
-    if (cur && !cur.done && cur.group && cur.parts.some(x => x.final)) pkPending.add(cur.task.id);
+    if (cur && !cur.done && cur.attempt > 0) pkPending.add(cur.pyDraft);
+    if (cur && !cur.done && cur.group && cur.parts.some(x => x.final)) pkPending.add(cur.pyDraft);
     show({ task: t, why: { type: 'asg', a } });
   }
 
@@ -684,6 +692,9 @@
     if (!a) return;
     const left = asgLeft(a).length;
     if (!await wkAsk('Завершить самостоятельную?', left ? `Не сдано заданий: <b>${left}</b> — они засчитаются как неверные.` : 'Все ответы сданы — увидишь результат и оценку.', 'Завершить')) return;
+    const sid = student?.sid;
+    await pyFlushBeforeFinish(a.due ? a.due * 1000 : undefined);
+    if (student?.sid !== sid || wkLive()?.id !== a.id) return;
     try {
       const r = await api('asg/finish', { id: a.id });
       wkApply(a, r);

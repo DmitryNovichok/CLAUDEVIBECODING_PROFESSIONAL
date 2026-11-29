@@ -3,7 +3,7 @@
   let answerWriteSequence = 0;
   let answerWriteSession = 0;
   if (typeof window !== 'undefined') window.addEventListener?.('egeshka:session-ended', () => { answerWriteSession++; });
-  async function api(path, body, method) {
+  async function api(path, body, method, keepalive = false) {
     if (body && /^(check|reveal|asg\/(answer|finish|lab13\/answer)|exam|duel\/(finish|surrender)|tour\/(finish|surrender))/.test(path)) localWriteAt = Date.now();
     const headers = { 'Content-Type': 'application/json' };
     if (student) headers['X-Token'] = student.token;
@@ -14,7 +14,7 @@
     notify('pending');
     let r;
     try { r = await fetch('api/' + path, {
-      method: method || (body ? 'POST' : 'GET'), headers, body: body ? JSON.stringify(body) : undefined,
+      method: method || (body ? 'POST' : 'GET'), headers, keepalive, body: body ? JSON.stringify(body) : undefined,
     }); } catch (error) { notify('error'); throw error; }
     let data = {};
     try { data = await r.json(); } catch (e) {
@@ -24,6 +24,7 @@
       notify('error');
       const err = new Error(data.error || r.statusText);
       err.status = r.status;
+      if (path === 'solution' && body?.draft && r.status === 409) err.draft = data;
       throw err;
     }
     notify((path === 'check' && data.final === false) || data.expired ? 'accepted' : 'saved');

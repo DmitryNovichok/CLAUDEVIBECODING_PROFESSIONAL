@@ -7,7 +7,7 @@
   const bugActive = () => labActive() && LAB.view === 'bugs' && !!$('#bugRoot');
   const bugCase = () => (BUG.cases || []).find(c => c.id === BUG.cur) || null;
   const bugDraftKey = id => codeKey('bug:' + id);
-  const bugCode = c => { const d = readJSON(bugDraftKey(c.id)); return d && typeof d.code === 'string' ? d.code.slice(0, 20000) : c.code; };
+  const bugCode = c => { const d = readJSON(bugDraftKey(c.id)); return d && typeof d.code === 'string' ? d.code.slice(0, 20000) : c.submitted_code ?? c.code; };
   const BUG_ERR = {
     ZeroDivisionError: 'деление на ноль', IndexError: 'обращение к элементу, которого нет в списке или строке',
     NameError: 'используется имя, которое нигде не задано', TypeError: 'операция с неподходящим типом данных',
@@ -111,7 +111,7 @@
             <button type="button" class="btn ghost" data-bug-act="explain" id="bugExplainBtn" hidden>Показать разбор</button></div>
           <p class="lab-status" id="bugStatus" role="status">Ctrl+Enter — самопроверка. Код выполняется в браузере; это не независимая проверка решения.</p>
           <details class="bug-own"><summary>Запустить на своих данных</summary>
-            <textarea class="inp" id="bugStdin" rows="3" maxlength="10000" spellcheck="false" placeholder="Входные данные для input()"></textarea>
+            <textarea class="inp" id="bugStdin" rows="3" maxlength="10000" spellcheck="false" placeholder="Входные данные для input()">${esc(readJSON(codeKey('bug-stdin:' + c.id)) ?? '')}</textarea>
             <button type="button" class="btn" data-bug-act="run" id="bugOwnRun">Запустить</button><pre id="bugOwnOut" class="bug-out" hidden></pre></details>
           <div id="bugResult"></div>
         </section></div>`;
@@ -275,7 +275,7 @@
     if (act === 'reset') {
       if ($('#bugCode').value !== c.code && !confirm('Вернуть исходное решение? Твои правки пропадут.')) return;
       bugStop(); bugSetBusy(false);
-      $('#bugCode').value = c.code; try { localStorage.removeItem(bugDraftKey(c.id)); } catch (x) { /* не страшно */ }
+      $('#bugCode').value = c.code; writeJSON(bugDraftKey(c.id), {code: c.code});
       delete BUG.results[c.id]; bugSyncEditor(); bugRenderResult(); $('#bugStatus').textContent = 'Код возвращён к исходному.';
     }
     if (act === 'explain') {
@@ -286,10 +286,13 @@
     }
   });
   trainerEl.addEventListener('input', e => {
-    if (!bugActive() || e.target.id !== 'bugCode') return;
+    if (!bugActive()) return;
     const c = bugCase();
-    writeJSON(bugDraftKey(c.id), { code: e.target.value });
-    bugSyncEditor();
+    if (e.target.id === 'bugStdin') writeJSON(codeKey('bug-stdin:' + c.id), e.target.value);
+    if (e.target.id === 'bugCode') {
+      writeJSON(bugDraftKey(c.id), { code: e.target.value });
+      bugSyncEditor();
+    }
   });
   function bugScrollHl() {
     const ta = $('#bugCode'), inner = $('#bugCodeHl')?.firstElementChild;

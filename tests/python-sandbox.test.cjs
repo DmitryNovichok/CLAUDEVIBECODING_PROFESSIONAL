@@ -112,7 +112,7 @@ test('account switch destroys all Python contexts and clears previous pupil outp
   const PY = { worker: { terminate: () => stopped.push('python') }, task: { id: 'task' }, draft: 'work:42:1:task', revision: 1, ready: true, running: true };
   const LAB = { code: 'secret', stdin: 'input', result: { output: 'private' }, context: { files: ['secret'] }, owner: 7 };
   const context = vm.createContext({ PY, LAB, TT: { ops: ['private drawing'], drag: {} },
-    clearTimeout: () => {}, $: get, $$: () => [],
+    clearTimeout: () => {}, $: get, $$: () => [], pyResetDraftSync() {}, pyAttachments: new Map(),
     writeCode: (id, code) => saved.push([id, code]),
     pycStopTests: () => stopped.push('course'), labStop: () => stopped.push('lab'), resetBugLab: () => stopped.push('bugs'),
     document: { body: { classList: { remove() {} } } },

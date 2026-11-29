@@ -76,6 +76,58 @@ class TaskHTTPBoundaryTest(unittest.TestCase):
         self.assertEqual(self.attempt_count(), 1)
         self.assertEqual(server.OPENED.m[self.key]['tries'], ['12'])
 
+    def assign(self, *titles, task='b:5'):
+        cid = self.db.x('INSERT INTO classes(name,teacher_id,created) VALUES(?,?,?)',
+                        ('Демо домашние', server.main_teacher()['id'], time.time()))
+        self.db.x('UPDATE students SET class_id=? WHERE id=?', (cid, self.sid))
+        return [self.db.x("""INSERT INTO assignments(class_id,title,tasks,created,kind,strict)
+                             VALUES(?,?,?,?,'home',0)""", (cid, title, json.dumps([task]), time.time()))
+                for title in titles]
+
+    def test_two_open_homeworks_grade_and_resume_independently_with_one_reward(self):
+        a, b = self.assign('Первая', 'Вторая')
+        for aid in (a, b):
+            self.assertEqual(self.request('/api/open', assignment=aid)[0], 200)
+        first = self.request('/api/check', assignment=a, answer='12', spent_ms=180000)[1]
+        self.assertTrue(first['correct'])
+        self.assertFalse(first['nocount'])
+        self.assertEqual(self.request('/api/reveal', assignment=b)[0], 409)
+        wrong = self.request('/api/check', assignment=b, answer='11')[1]
+        self.assertFalse(wrong['correct'])
+        self.assertFalse(wrong['final'])
+        self.assertEqual(self.request('/api/open', assignment=b)[1]['tries'], {server.APP.bank.pid('b:5'): 1})
+        second = self.request('/api/check', assignment=b, answer='12', spent_ms=180000)[1]
+        self.assertTrue(second['correct'])
+        self.assertTrue(second['nocount'])
+        self.assertEqual(second['game']['xp'], first['game']['xp'])
+        self.assertTrue(self.request('/api/check', assignment=b, answer='12')[1]['correct'])
+        attempts = self.db.q('SELECT assignment_id,answers,score FROM attempts WHERE student_id=? ORDER BY id', (self.sid,))
+        self.assertEqual([(r['assignment_id'], json.loads(r['answers']), r['score']) for r in attempts],
+                         [(a, ['12'], 1), (b, ['11', '12'], 0.5)])
+        self.assertFalse(self.request('/api/check', answer='11')[1]['correct'])
+
+    def test_group_parts_share_the_assignment_and_old_tabs_cannot_grade_a_reused_id(self):
+        (aid,) = self.assign('Игра', task='b:g')
+        def act(action, task, **data):
+            return self.client.req('POST', '/api/' + action, dict(task=task, assignment=aid, **data), self.token)
+        self.assertEqual(act('open', 'b:g')[0], 200)
+        self.assertEqual(act('check', 'b:5', answer='12')[0], 404)
+        self.assertTrue(act('check', 'b:g19', answer='3')[1]['correct'])
+        old = self.db.q('SELECT created FROM assignments WHERE id=?', (aid,), one=True)['created']
+        self.db.x('UPDATE assignments SET created=? WHERE id=?', (old + 1, aid))
+        self.assertEqual(act('check', 'b:g19', answer='4', generation=old)[0], 409)
+        self.assertFalse(act('check', 'b:g19', answer='4', generation=old + 1)[1]['correct'])
+
+    def test_private_foreign_and_closed_assignments_cannot_receive_grades(self):
+        (aid,) = self.assign('Личное')
+        self.db.x('UPDATE assignments SET student_id=? WHERE id=?', (self.sid + 50, aid))
+        for action in ('open', 'check', 'reveal', 'hint'):
+            self.assertEqual(self.request('/api/' + action, assignment=aid, answer='12')[0], 404)
+        self.db.x('UPDATE assignments SET student_id=?,closed=? WHERE id=?', (self.sid, time.time(), aid))
+        self.assertTrue(self.request('/api/check', assignment=aid, answer='12')[1]['correct'])
+        row = self.db.q('SELECT assignment_id,reason FROM attempts WHERE student_id=?', (self.sid,), one=True)
+        self.assertEqual((row['assignment_id'], row['reason']), (0, 'new'))
+
     def test_handler_exception_restores_exact_open_state_and_rolls_back_attempt(self):
         before = deepcopy(server.OPENED.m[self.key])
         real_log = server.Handler.log_attempt

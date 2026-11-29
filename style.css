@@ -823,7 +823,8 @@ body.py-split-drag, body.py-split-drag * { cursor: ns-resize !important; user-se
 .py-sub { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
 .py-stdin summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
 .py-stdin textarea { width: min(360px, 100%); font: 12.5px var(--mono); margin-top: 6px; }
-.py-links { display: flex; gap: 14px; }
+.py-links { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
+#pyDraftStatus { white-space: normal; }
 .py-status { font-size: 12.5px; color: var(--muted); min-height: 1.2em; }
 .py-status.ok { color: var(--good); }
 .py-status.bad { color: var(--weak); }

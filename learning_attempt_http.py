@@ -94,7 +94,7 @@ class LearningAttemptHTTPHandlers:
                         item["tasks"] = [svc.bank.pid(i) for i in real]
                         item.update(svc.asg_run_public(db, a, s["id"], real))
                     else:
-                        done = svc.assignment_done(db, s["id"], real, a["created"], svc.asg_cutoff(a))
+                        done = svc.assignment_done(db, s["id"], real, a["created"], svc.asg_cutoff(a), a["id"])
                         item["done"] = [svc.bank.pid(i) for i in real if i in done]
                         item["score"] = svc.practice_score(db, a, s["id"], real)      # практическая и домашняя: оценка сама
                     out.append(item)

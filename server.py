@@ -50,6 +50,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from runtime_http import BoundedHTTPServer
 import lesson_readiness
+import solution_http
 import lab13
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -794,22 +795,27 @@ class Opened:
         self.lock = threading.Lock()
         self.m = {}
 
-    def get(self, sid, tid, create=True):
+    @staticmethod
+    def key(sid, tid, scope):
+        return (sid, tid, *scope) if scope else (sid, tid)
+
+    def get(self, sid, tid, create=True, *, scope=None):
+        key = self.key(sid, tid, scope)
         now = time.time()
         with self.lock:
-            st = self.m.get((sid, tid))
+            st = self.m.get(key)
             if st and now - st["ts"] > OPEN_TTL:
                 st = None
             if st is None and create:
-                st = self.m[(sid, tid)] = {"ts": now, "tries": [], "final": None}
+                st = self.m[key] = {"ts": now, "tries": [], "final": None}
                 if len(self.m) > 50000:
                     for k in [k for k, v in self.m.items() if now - v["ts"] > OPEN_TTL]:
                         del self.m[k]
             return st
 
-    def reset(self, sid, tid):
+    def reset(self, sid, tid, *, scope=None):
         with self.lock:
-            self.m[(sid, tid)] = {"ts": time.time(), "tries": [], "final": None}
+            self.m[self.key(sid, tid, scope)] = {"ts": time.time(), "tries": [], "final": None}
 
 
 OPENED = Opened()
@@ -1879,6 +1885,9 @@ class DB(Transactional):
             CREATE TABLE IF NOT EXISTS solutions(
                 student_id INTEGER NOT NULL, task_id TEXT NOT NULL, code TEXT, ts REAL,
                 PRIMARY KEY(student_id, task_id));
+            CREATE TABLE IF NOT EXISTS solution_drafts(
+                student_id INTEGER NOT NULL, task_id TEXT NOT NULL, scope TEXT NOT NULL, code TEXT NOT NULL, ts REAL NOT NULL,
+                PRIMARY KEY(student_id, task_id, scope));
             CREATE TABLE IF NOT EXISTS solution_history(
                 id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL, task_id TEXT NOT NULL, code TEXT, ts REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS solution_history_lookup ON solution_history(student_id, task_id, ts);
@@ -2088,6 +2097,7 @@ class DB(Transactional):
             for table, col, decl in (
                     ("attempts", "rk", "TEXT"),            # ключ повторения, ради которого показано задание
                     ("attempts", "part", "REAL"),          # доля баллов с 1-й попытки (№26, 27: 0.5 — одна половина)
+                    ("attempts", "assignment_id", "INTEGER"),  # NULL — историческая попытка без данных о работе
                     ("attempts", "grp", "TEXT"),           # задание 19–21, к которому относится вопрос
                     ("attempts", "revealed", "INTEGER DEFAULT 0"),
                     ("attempts", "exam", "TEXT"),
@@ -2149,6 +2159,7 @@ class DB(Transactional):
                     ("pyc_progress", "solution_seen", "INTEGER DEFAULT 0"),
                     ("pyc_progress", "independent", "INTEGER DEFAULT 0"),
                     ("pyc_progress", "regex_v1", "INTEGER"),
+                    ("pyc_progress", "latest_code", "TEXT"),
                     ("students", "pyc_free", "INTEGER DEFAULT 0"),    # учитель открыл все уровни курса (без замков)
                     ("gifts", "uniq", "TEXT"),                        # улучшенный подарок: номер, фон, узор, эффект (JSON)
                     ("gifts", "kind", "TEXT"),                        # work — подарок за труд (каждые WORK_GIFT_EVERY решённых)
@@ -2182,6 +2193,8 @@ class DB(Transactional):
                     ("teachers", "consent_ip", "TEXT"),
                     ("teachers", "sounds", "INTEGER DEFAULT 1"),      # 0 — учитель выключил звуки на сайте у своих учеников (урок)
                     ("students", "rating_summary_week", "TEXT"),
+                    ("solution_history", "exam_id", "TEXT"),
+                    ("solution_history", "exam_slot", "INTEGER"),
                     ("solution_history", "assignment_id", "INTEGER"),  # NULL — старый клиент, 0 — обычная тренировка
                     ("students", "login", "TEXT"),                   # логин ученика (кроме ФИО) — для входа
                     ("students", "email", "TEXT"),                   # почта ученика — восстановление пароля
@@ -2499,7 +2512,7 @@ def delete_student(db, sid):
     db.x("DELETE FROM gift_receipts WHERE student_id=?", (sid,))
     db.x("UPDATE gifts SET sold=? WHERE student_id=? AND sold IS NULL", (time.time(), sid))
     invalidate_economy()
-    for table in ("student_sessions", "attempts", "reveal_log", "exams", "activity", "solutions", "solution_history", "daily_starts", "daily_results",
+    for table in ("student_sessions", "attempts", "reveal_log", "exams", "activity", "solutions", "solution_history", "solution_drafts", "daily_starts", "daily_results",
                   "asg_runs", "asg_events", "leagues", "course_seen", "awards", "support", "xp_adjust", "fire_cover", "tour_votes", "duel_queue",
                   "arduino_progress", "mcko_runs", "im_attempts", "im_trials", "learning_mistakes", "lab_activity", "buglab", "buglab_jobs", "support_rewards"):
         db.x(f"DELETE FROM {table} WHERE student_id=?", (sid,))
@@ -2877,8 +2890,8 @@ def tog_credit(sid, real, ans, score):
     s = APP.db.q("SELECT * FROM students WHERE id=?", (sid,), one=True)
     if not t or not s:
         raise ValueError("student or task no longer exists")
-    APP.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,bank,answers,correct,score,gave_up,abandoned,reason,grp,revealed)
-                VALUES(?,?,?,?,?,?,?,?,0,0,'tog',?,0)""",
+    APP.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,bank,answers,correct,score,gave_up,abandoned,reason,grp,revealed,assignment_id)
+                VALUES(?,?,?,?,?,?,?,?,0,0,'tog',?,0,0)""",
              (sid, time.time(), t["id"], t.get("n"), t.get("bank"), json.dumps([ans], ensure_ascii=False),
               t.get("ans", ""), score, t.get("group")))
     live_teacher(s)
@@ -3702,7 +3715,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
 
     # ---------- журнал и показ ответов
     def log_attempt(self, s, t, answers, score, *, gave_up=False, abandoned=False, reason="", rk=None,
-                    part=None, revealed=0, spent=None, exam=None, away=None, st=None, ai=False):
+                    part=None, revealed=0, spent=None, exam=None, away=None, st=None, ai=False, assignment=0):
         away_sec, fl = None, []
         if st and st.get("hints"):
             fl.append("hint")
@@ -3716,12 +3729,12 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             fl.append("ai")
         flags = ",".join(fl) or None
         aid = APP.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,bank,answers,correct,score,gave_up,abandoned,
-                                               spent_ms,reason,rk,part,grp,revealed,exam,ip,away,away_sec,flags,bot_why)
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                               spent_ms,reason,rk,part,grp,revealed,exam,ip,away,away_sec,flags,bot_why,assignment_id)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (s["id"], time.time(), t["id"], t.get("n"), t.get("bank"), json.dumps(answers, ensure_ascii=False),
                          t.get("ans", ""), score, int(gave_up), int(abandoned), spent, reason, rk, part,
                          t.get("group"), int(revealed), exam, self.client_ip(), away or None, away_sec, flags,
-                         None))
+                         None, assignment))
         live_teacher(s)                          # учитель видит ответ в ленте сразу
         LIVE.send([s["id"]], "mine")             # другие вкладки и устройства ученика: опыт, уровень, плитки номеров
         if score > 0 and not s["is_teacher"]:
@@ -4700,7 +4713,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             if not s:
                 return self.err(401, "нужно войти")
             APP.bank.ensure()
-            rows = db.q("""SELECT task_id, n, score, ts, reason, rk, part, grp, exam, answers, revealed, spent_ms, flags, gave_up, abandoned FROM attempts
+            rows = db.q("""SELECT task_id, n, score, ts, reason, rk, part, grp, exam, answers, revealed, spent_ms, flags, gave_up, abandoned, assignment_id FROM attempts
                            WHERE student_id=? ORDER BY ts, id""", (s["id"],))
             skips = reward_skips(rows, fast_xp_since(db))
             tasks, pid = APP.bank.tasks, APP.bank.pid
@@ -4711,7 +4724,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 h.append([pid(r["task_id"]), r["n"], r["score"], int(r["ts"] * 1000), r["reason"] or "",
                           r["rk"] or "", r["part"], pid(grp) if grp else "", 1 if r["exam"] else 0,
                           1 if r["exam"] and r["answers"] in (None, "", "[]") else 0, 1 if skip else 0,
-                          learning_quality.provenance(r, r["task_id"] in seen_tasks)])
+                          learning_quality.provenance(r, r["task_id"] in seen_tasks), r["assignment_id"]])
                 seen_tasks.add(r["task_id"])
             return self.send_json({"h": h})
 
@@ -4810,49 +4823,8 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             return self.send_json({"ok": True})
 
         if path == "/api/solution":
-            # своё решение к заданию (код из редактора Python или текст): видит учитель
-            s = self.student(data)
-            if not s:
-                return self.err(401, "нужно войти")
-            APP.bank.ensure()
-            tid = APP.bank.real(str((data or {}).get("task") or qs.get("task") or ""))
-            if not tid or tid not in APP.bank.tasks:
-                return self.err(404, "задание не найдено — обновите страницу")
-            source = data if method == "POST" else qs
-            aid = to_int(source["assignment"]) if "assignment" in source else None
-            if aid is not None and (aid < 0 or str(aid) != str(source["assignment"])):
-                return self.err(400, "Неверный номер работы")
-            code = str(data.get("code") or "") if method == "POST" else ""
-            if len(code) > MAX_SOLUTION:
-                return self.err(413, "Решение слишком длинное (больше 50 000 символов)")
-            with db.transaction() if method == "POST" else db.lock:
-                now = time.time()
-                if aid:
-                    a = db.q("SELECT * FROM assignments WHERE id=? AND class_id=? AND (student_id IS NULL OR student_id=?)",
-                             (aid, s["class_id"], s["id"]), one=True)
-                    if not a or tid not in json.loads(a["tasks"] or "[]"):
-                        return self.err(404, "Задание этой работы не найдено")
-                    run = db.q("SELECT * FROM asg_runs WHERE asg_id=? AND student_id=?", (aid, s["id"]), one=True) if a["strict"] else None
-                    if a["strict"] and not run:
-                        return self.err(409, "Сначала начните самостоятельную")
-                    if method == "POST" and (a["closed"] or (a["due"] and now > a["due"]) or (run and run["finished"])):
-                        return self.err(409, "Работа уже завершена")
-                if method == "POST":
-                    db.x("INSERT INTO solution_history(student_id, task_id, code, ts, assignment_id) VALUES(?,?,?,?,?)",
-                         (s["id"], tid, code, now, aid))
-                    if code.strip():
-                        db.x("""INSERT INTO solutions(student_id, task_id, code, ts) VALUES(?,?,?,?)
-                                ON CONFLICT(student_id, task_id) DO UPDATE SET code=excluded.code, ts=excluded.ts""",
-                             (s["id"], tid, code, now))
-                    else:
-                        db.x("DELETE FROM solutions WHERE student_id=? AND task_id=?", (s["id"], tid))
-                elif aid:
-                    r = asg_code(db, a, s["id"], tid, run, legacy=False)
-                else:
-                    r = db.q("SELECT code, ts FROM solutions WHERE student_id=? AND task_id=?", (s["id"], tid), one=True)
-            if method == "POST":
-                return self.send_json({"ok": True})
-            return self.send_json({"code": r["code"] if r else "", "ts": r["ts"] if r else None})
+            return solution_http.handle_solution(self, method, qs, data, db=db, bank=APP.bank, asg_code=asg_code,
+                                                 max_length=MAX_SOLUTION, exam_limit=EXAM_LIMIT_SEC)
 
         if path == "/api/together/image":
             # картинка с доски занятия — участникам этого занятия; имя выдал сервер при загрузке
@@ -11473,15 +11445,16 @@ def task_rates(db):
     return _RATES["data"]
 
 
-def assignment_done(db, sid, task_ids, since, until=None):
+def assignment_done(db, sid, task_ids, since, until=None, assignment_id=None):
     """Решённые после выдачи задания; игра 19–21 требует всех вопросов, экзамен не учитывается."""
     items = asg_items(task_ids)
     if not items:
         return set()
     marks = ",".join("?" * len(items))
     rows = db.q(f"""SELECT DISTINCT task_id FROM attempts WHERE student_id=? AND ts>=? AND ts<=?
-                    AND score>0 AND exam IS NULL AND task_id IN ({marks})""",
-                (sid, since or 0, until or time.time(), *items))
+                    AND score>0 AND exam IS NULL AND (assignment_id=? OR assignment_id IS NULL)
+                    AND task_id IN ({marks})""",
+                (sid, since or 0, until or time.time(), assignment_id, *items))
     done = {r["task_id"] for r in rows}
     return {i for i in task_ids if (parts := asg_items([i])) and all(p in done for p in parts)}
 
@@ -11510,7 +11483,8 @@ def asg_code(db, a, sid, task, run=None, *, legacy=True):
     start = run["started"] if run else a["created"]
     # Старые записи без метки сохраняются в архиве. В редактор возвращаем только код именно этой работы.
     return db.q("""SELECT code, ts FROM solution_history WHERE student_id=? AND task_id=? AND ts BETWEEN ? AND ?
-                   AND (assignment_id=? OR (? AND assignment_id IS NULL)) ORDER BY ts DESC, id DESC LIMIT 1""",
+                   AND (assignment_id=? OR (? AND assignment_id IS NULL))
+                   ORDER BY (assignment_id IS NOT NULL) DESC, ts DESC, id DESC LIMIT 1""",
                 (sid, task, start or 0, asg_cutoff(a, run), a["id"], legacy), one=True)
 
 
@@ -11522,7 +11496,8 @@ def practice_score(db, a, sid, real):
     first, attempts = {}, 0
     if items:
         for r in db.q(f"""SELECT task_id, score FROM attempts WHERE student_id=? AND ts>=? AND ts<=? AND exam IS NULL
-                          AND task_id IN ({','.join('?' * len(items))}) ORDER BY ts, id""", (sid, a["created"] or 0, asg_cutoff(a), *items)):
+                          AND (assignment_id=? OR assignment_id IS NULL) AND task_id IN ({','.join('?' * len(items))})
+                          ORDER BY ts, id""", (sid, a["created"] or 0, asg_cutoff(a), a["id"], *items)):
             attempts += 1
             if r["task_id"] in keys and r["task_id"] not in first:
                 first[r["task_id"]] = r["score"] or 0
@@ -11663,8 +11638,8 @@ def asg_archive_html(db, teacher, asg_ids):
             else:
                 at = {}
                 for r in db.q(f"""SELECT task_id, score, answers, spent_ms, ts FROM attempts WHERE student_id=? AND ts>=? AND ts<=? AND exam IS NULL
-                                  AND task_id IN ({','.join('?' * len(items)) or "''"}) ORDER BY ts, id""",
-                              (m["id"], a["created"] or 0, asg_cutoff(a), *items)):
+                                  AND (assignment_id=? OR assignment_id IS NULL) AND task_id IN ({','.join('?' * len(items)) or "''"})
+                                  ORDER BY ts, id""", (m["id"], a["created"] or 0, asg_cutoff(a), a["id"], *items)):
                     at.setdefault(r["task_id"], []).append(r)
                 for k in items:
                     rs = at.get(k) or []
@@ -11822,7 +11797,7 @@ def _asg_finish_run(handler, db, a, s, real, forced=0):
         t = APP.bank.tasks.get(k)
         x = answers[k]
         handler.log_attempt(s, t, [x.get("a") or ""], 1.0 if credit == 1 else 0.0, reason=WORK_REASON, part=credit,
-                            spent=x.get("ms"), ai=credit != 1 and trap_hit(db, s, t, x.get("a") or ""))
+                            spent=x.get("ms"), ai=credit != 1 and trap_hit(db, s, t, x.get("a") or ""), assignment=a["id"])
     db.x("UPDATE asg_runs SET xp=? WHERE asg_id=? AND student_id=?", (game_summary(db, s["id"])["xp"] - xp0, a["id"], s["id"]))
     make_fix_set(db, a, s, res)                    # ошибки — сразу в личную «работу над ошибками»
 
@@ -12571,7 +12546,7 @@ def seed_demo(db, tid):
     asg_nums = [n for n in (2, 5, 8, 12, 15, 16, 23) if n in pools][:6] or list(pools)[:6]
     asg_tasks = [rnd.choice(pools[n]) for n in asg_nums]
     a_created = now - 3 * 86400
-    db.x("INSERT INTO assignments(class_id,title,tasks,created,due,strict,grading,kind) VALUES(?,?,?,?,?,?,?,?)",
+    demo_assignment = db.x("INSERT INTO assignments(class_id,title,tasks,created,due,strict,grading,kind) VALUES(?,?,?,?,?,?,?,?)",
          (cid, "Практическая: логика, рекурсия, перебор", json.dumps(asg_tasks), a_created, now + 4 * 86400, 0, None, "practice"))
     skills = (0.88, 0.72, 0.6, 0.93, 0.42, 0.66, 0.3, 0.78)
     away = {4, 6}                                  # эти двое давно не заходили — их видно в сводке
@@ -12600,7 +12575,7 @@ def seed_demo(db, tid):
             score = 1 if rnd.random() < p else (0.5 if rnd.random() < 0.25 else 0)
             t = T[rnd.choice(pools[n])]
             rows.append((sid, ts, t["id"], n, t.get("bank"), json.dumps([answer(t, score > 0)], ensure_ascii=False),
-                         str(t.get("ans") or ""), score, int(rnd.randint(40, 900) * 1000)))
+                         str(t.get("ans") or ""), score, int(rnd.randint(40, 900) * 1000), 0))
         if i not in away:                              # практическую сделали не все — и не всё
             ts = a_created + rnd.uniform(3600, 50 * 3600)
             for tid_ in asg_tasks[:rnd.randint(min(3, len(asg_tasks)), len(asg_tasks))]:
@@ -12608,10 +12583,10 @@ def seed_demo(db, tid):
                 ok = rnd.random() < sk
                 ts += rnd.uniform(120, 900)
                 rows.append((sid, ts, tid_, t.get("n"), t.get("bank"), json.dumps([answer(t, ok)], ensure_ascii=False),
-                             str(t.get("ans") or ""), 1 if ok else 0, int(rnd.randint(60, 700) * 1000)))
+                             str(t.get("ans") or ""), 1 if ok else 0, int(rnd.randint(60, 700) * 1000), demo_assignment))
         with db.lock:
-            db.conn.executemany("""INSERT INTO attempts(student_id, ts, task_id, n, bank, answers, correct, score, spent_ms)
-                                   VALUES(?,?,?,?,?,?,?,?,?)""", rows)
+            db.conn.executemany("""INSERT INTO attempts(student_id, ts, task_id, n, bank, answers, correct, score, spent_ms, assignment_id)
+                                   VALUES(?,?,?,?,?,?,?,?,?,?)""", rows)
             if not db._tx_depth:
                 db.conn.commit()
         base = int(38 + sk * 52)

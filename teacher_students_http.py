@@ -320,6 +320,11 @@ class TeacherStudentsHandlers:
                     db.x(f"UPDATE {table} SET student_id=? WHERE student_id=?", (other["id"], sid))
                 db.x("UPDATE OR IGNORE solutions SET student_id=? WHERE student_id=?", (other["id"], sid))
                 db.x("DELETE FROM solutions WHERE student_id=?", (sid,))
+                db.x("""INSERT INTO solution_drafts(student_id,task_id,scope,code,ts)
+                        SELECT ?,task_id,scope,code,ts FROM solution_drafts WHERE student_id=?
+                        ON CONFLICT(student_id,task_id,scope) DO UPDATE SET code=excluded.code, ts=excluded.ts
+                        WHERE excluded.ts > solution_drafts.ts""", (other["id"], sid))
+                db.x("DELETE FROM solution_drafts WHERE student_id=?", (sid,))
                 db.x("UPDATE solution_history SET student_id=? WHERE student_id=?", (other["id"], sid))
                 db.x("""INSERT INTO lab_activity(student_id, item, last_opened)
                         SELECT ?, item, last_opened FROM lab_activity WHERE student_id=?

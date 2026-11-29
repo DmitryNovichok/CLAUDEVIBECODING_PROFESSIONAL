@@ -95,8 +95,8 @@ class AuditRegressionTest(unittest.TestCase):
 
     def test_closed_practice_score_and_progress_do_not_change(self):
         _, aid = self.work(kind='practice')
-        self.post('/api/open', {'task': server.APP.bank.pid('b:5')})
-        self.c.check(self.token, server.APP.bank.pid('b:5'), answer='12', reason='asg')
+        self.post('/api/open', {'task': server.APP.bank.pid('b:5'), 'assignment': aid})
+        self.c.check(self.token, server.APP.bank.pid('b:5'), answer='12', reason='asg', assignment=aid)
         self.c.admin('POST', '/api/admin/asg/close', {'id': aid})
         before = self.score(aid)
         self.post('/api/open', {'task': server.APP.bank.pid('b:6')})
@@ -152,6 +152,8 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertEqual(solution('another lesson', 0), 200)
         self.assertEqual((attached(other), count(other)), ('', 0))
         self.assertEqual(solution('second work', other), 200)
+        # Временная эвристика старых клиентов не должна подменять точно известное прикрепление.
+        self.post('/api/solution', {'task': task, 'code': 'legacy other context'})
         self.post('/api/asg/finish', {'id': aid})
         self.assertEqual(solution('late', aid), 409)
         self.assertEqual((attached(aid), count(aid)), ('first work', 1))
@@ -160,6 +162,104 @@ class AuditRegressionTest(unittest.TestCase):
         self.assertNotIn('second work', self.archive(aid))
         outsider, _ = self.student()
         self.assertEqual(self.c.req('GET', f'/api/solution?task={task}&assignment={aid}', token=outsider)[0], 404)
+
+    def test_student_drafts_follow_issued_work_and_leave_submissions_intact(self):
+        cid, first = self.work(kind='home', tasks=['b:5'])
+        task = server.APP.bank.pid('b:5')
+
+        def save(context, code, **extra):
+            return self.c.req('POST', '/api/solution', {'draft': True, 'task': task, 'assignment': context,
+                                                        'code': code, **extra}, self.token)
+
+        def load(context):
+            status, row = self.c.req('GET', f'/api/solution?draft=1&task={task}&assignment={context}', token=self.token)
+            self.assertEqual(status, 200, row)
+            return row
+
+        def new_work(kind):
+            return self.c.admin('POST', '/api/admin/assignment/save',
+                                {'class_id': cid, 'title': kind, 'kind': kind, 'tasks': ['b:5']})[1]['id']
+
+        self.post('/api/solution', {'task': task, 'code': 'ambiguous older client'})
+        self.assertIsNone(load(0)['ts'])
+        self.post('/api/solution', {'task': task, 'assignment': 0, 'code': 'lesson submission'})
+        self.assertTrue(load(0)['attached'])
+        self.assertEqual(load(first), {'code': '', 'ts': None, 'attached': False})
+        status, saved = save(0, 'lesson draft')
+        self.assertEqual(status, 200)
+        self.assertEqual((load(0)['code'], load(0)['ts'], load(0)['attached']), ('lesson draft', saved['ts'], False))
+        self.assertIsNone(load(first)['ts'])
+        practice, strict = new_work('practice'), new_work('self')
+        self.assertEqual(save(strict, 'before start')[0], 409)
+        self.post('/api/asg/start', {'id': strict})
+        for aid in (first, practice, strict):
+            self.assertIsNone(load(aid)['ts'])
+            self.assertEqual(save(aid, f'draft {aid}', base_ts=None)[0], 200)
+        for aid in (first, practice, strict):
+            self.assertEqual(load(aid)['code'], f'draft {aid}')
+            self.assertEqual(self.c.req('GET', f'/api/solution?task={task}&assignment={aid}', token=self.token)[1]['code'], '')
+            self.post('/api/solution', {'task': task, 'assignment': aid, 'code': f'draft {aid}'})
+            self.assertTrue(load(aid)['attached'])
+        self.assertEqual(save(strict, '', base_ts=load(strict)['ts'])[0], 200)
+        self.assertEqual(load(strict)['code'], '')
+        self.assertIsNotNone(load(strict)['ts'])
+        self.post('/api/asg/finish', {'id': strict})
+        self.assertEqual(save(strict, 'after finish')[0], 409)
+        self.assertIn(f'draft {strict}', self.archive(strict))
+        self.assertEqual(load(0)['code'], 'lesson draft')
+        self.assertEqual(load(practice)['code'], f'draft {practice}')
+        outsider, _ = self.student()
+        self.assertEqual(self.c.req('GET', f'/api/solution?draft=1&task={task}&assignment={first}', token=outsider)[0], 404)
+        self.assertIsNone(self.c.req('GET', f'/api/solution?draft=1&task={task}&assignment=0', token=outsider)[1]['ts'])
+
+    def test_draft_conflict_retry_and_assignment_id_reuse(self):
+        _, aid = self.work(kind='practice', tasks=['b:5'])
+        task = server.APP.bank.pid('b:5')
+        body = {'draft': True, 'assignment': aid, 'task': task, 'code': 'saved', 'base_ts': None}
+        first = self.post('/api/solution', body)
+        self.assertEqual(self.post('/api/solution', body), first)
+        status, conflict = self.c.req('POST', '/api/solution', dict(body, code='out of date'), self.token)
+        self.assertEqual((status, conflict['ts'], conflict['code']), (409, first['ts'], 'saved'))
+        self.post('/api/solution', dict(body, base_ts=first['ts'], code='newest'))
+        now = time.time()
+        self.db.x('UPDATE assignments SET created=? WHERE id=?', (now, aid))
+        self.assertEqual(self.c.req('GET', f'/api/solution?draft=1&assignment={aid}&task={task}', token=self.token)[1]['code'], '')
+        self.assertEqual(self.c.req('POST', '/api/solution', dict(body, generation=now-1), self.token)[0], 409)
+        self.assertEqual(self.post('/api/solution', dict(body, generation=now))['ok'], True)
+        self.assertEqual(self.c.req('POST', '/api/solution', dict(body, assignment='-1'), self.token)[0], 400)
+        self.assertEqual(self.c.req('POST', '/api/solution', dict(body, code='a' * 50001), self.token)[0], 413)
+
+    def test_exam_drafts_belong_to_pupil_variant_and_issued_slot(self):
+        task = server.APP.bank.pid('b:5')
+        now = time.time()
+        for exam, items in [('draft-exam-1', ['b:5', 'b:5']), ('draft-exam-2', ['b:5', 'b:6'])]:
+            self.db.x('INSERT INTO exams(id,student_id,started,tasks) VALUES(?,?,?,?)',
+                      (exam, self.sid, now, json.dumps(items)))
+        exam = 'draft-exam-1'
+        def load(exam_id, suffix='', token=None):
+            return self.c.req('GET', f'/api/solution?draft=1&task={task}&exam={exam_id}' + suffix, token=token or self.token)
+        def save(**context):
+            return self.c.req('POST', '/api/solution', dict({'draft': True, 'task': task, 'exam': exam,
+                                                            'assignment': 0, 'code': 'slot zero'}, **context), self.token)
+
+        self.assertEqual(save()[0], 400)
+        self.assertEqual(save(slot=0)[0], 200)
+        self.assertEqual(load(exam, '&slot=0')[1]['code'], 'slot zero')
+        self.assertIsNone(load(exam, '&slot=1')[1]['ts'])
+        self.assertEqual(save(exam='draft-exam-2', slot=1)[0], 400)
+        self.assertIsNone(load('draft-exam-2')[1]['ts'])
+        self.assertEqual(save(exam='draft-exam-2', code='other exam')[0], 200)
+        self.assertEqual(load('draft-exam-2', '&slot=0')[1]['code'], 'other exam')
+        self.assertEqual(save(assignment=1, slot=0)[0], 400)
+        outsider, _ = self.student()
+        self.assertEqual(load(exam, '&slot=0', outsider)[0], 404)
+        self.assertEqual(save(task=server.APP.bank.pid('b:6'), slot=1)[0], 404)
+        self.post('/api/solution', {'task': task, 'exam': exam, 'slot': 0, 'code': 'slot zero'})
+        self.assertTrue(load(exam, '&slot=0')[1]['attached'])
+        self.assertIsNone(self.c.req('GET', f'/api/solution?draft=1&assignment=0&task={task}', token=self.token)[1]['ts'])
+        self.db.x('UPDATE exams SET finished=? WHERE id=?', (now+1, exam))
+        self.assertEqual(save(slot=0)[0], 409)
+        self.assertEqual(load(exam, '&slot=0')[1]['code'], 'slot zero')
 
     def test_archive_and_review_keep_submitted_program(self):
         _, aid = self.work(tasks=['b:5'])

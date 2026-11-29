@@ -164,7 +164,7 @@ window.EgeLearningSections = function (bridge) {
     const sl = appState.DECK.slides;
     appState.deckI = Math.max(0, Math.min(appState.deckI, sl.length - 1));
     box.querySelector('.crs-stage').innerHTML = slideHtml(sl[appState.deckI], appState.deckI);
-    if (MARK.on || MARK.strokes.has(`deck:${appState.DECK.n}:${appState.deckI}`)) markAttach();   // рисунок этого слайда
+    markAttach();
     box.querySelector('.crs-count').textContent = `${appState.deckI + 1} / ${sl.length}`;
     const chapters = $('#crsChapter');
     if (chapters) {
@@ -346,27 +346,19 @@ window.EgeLearningSections = function (bridge) {
     </div>`;
     window.scrollTo(0, 0);
   }
-  /** Код со слайда — в окно Python: можно запустить и поменять. */
+  function courseSlideProgram(ref) {
+    const [i, k = 0] = String(ref).split(':').map(Number), deck = appState.DECK;
+    const slide = deck?.slides[i], block = slide?.blocks ? slide.blocks[k] : slide;
+    if (!block?.code) return null;
+    const label = deck.pyc ? deck.label + ' · пример' : `курс · №${deck.n}`;
+    return { id: `${deck.pyc ? 'pyc' : 'course'}:${deck.n}:${i}:${k}`, n: 0, pyc: true,
+      label, starter: block.code, att: (block.files || slide.files || []).map(f => ({name: f.name, href: f.url})) };
+  }
   function slideToPy(ref) {
-    const [i, k] = String(ref).split(':').map(Number);
-    const sl = appState.DECK && appState.DECK.slides[i];
-    const code = sl && (sl.blocks ? (sl.blocks[k || 0] || {}).code : sl.code);
-    if (!code) return;
-    if (appState.DECK.pyc) {                       // пример курса программирования: его файлы — рядом с кодом
-      appState.PYC_PY = { id: `pyc:${appState.DECK.n}:${i}:${k || 0}`, n: 0, pyc: true, label: appState.DECK.label + ' · пример',
-        att: (sl.files || []).map(f => ({ name: f.name, href: f.url })) };
-    }
-    if (appState.DECK.pyc && pyOpen()) pySync(); else togglePy(true);
-    const ta = $('#pyCode');
-    ta.value = code;
-    $('#pyTask').textContent = appState.DECK.pyc ? appState.DECK.label + ' · пример' : `курс · №${appState.DECK.n}`;
-    if (!appState.DECK.pyc) {                      // урок курса: файлы данных слайда кладём рядом с кодом — open('24.txt') работает
-      const files = (sl.blocks ? (sl.blocks[k || 0] || {}).files : null) || sl.files || [];
-      PY.task = files.length ? { id: `course:${appState.DECK.n}:${i}:${k || 0}`, n: 0, pyc: true, label: `курс · №${appState.DECK.n}`,
-        att: files.map(f => ({ name: f.name, href: f.url })) } : null;
-      $('#pyFiles').innerHTML = files.length ? 'Файлы рядом с кодом: ' + files.map(f => `<code>open('${esc(f.name)}')</code>`).join(' ') : '';
-    }
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const program = courseSlideProgram(ref);
+    if (!program) return;
+    appState.PYC_PY = program;
+    if (pyOpen()) pySync(); else togglePy(true);
   }
   document.addEventListener('keydown', e => {
     if (!appState.courseShown || !appState.DECK || !$('#crsDeck') || e.target.closest('input, textarea, select')) return;
@@ -435,6 +427,14 @@ window.EgeLearningSections = function (bridge) {
     return appState.pageKind === 'pyc' && PYC_L ? { kind: 'pyc', m: PYC_L.id, l: PYC_L.l, task: PYC_FOCUS,
       label: PYC_L.title, code: '', stdin: '' } : { kind: 'course', n: appState.DECK?.n, label: appState.DECK?.label || 'Урок ЕГЭ', code: '', stdin: '' };
   }
+  function learningOpenCodeLab(ctx, program) {
+    ctx.draft = program.id;
+    const active = pyOpen() && PY.task?.id === program.id;
+    ctx.code = active ? $('#pyCode').value : readCode(program.id) ?? program.starter;
+    ctx.stdin = active ? $('#pyIn').value : readJSON(codeKey('stdin:' + program.id)) ?? program.stdin ?? '';
+    ctx.files = program.att.map(f => ({name: f.name, url: f.href}));
+    openLab('code', ctx);
+  }
   async function learningReturn() {
     const ctx = LAB.context; if (!ctx) return;
     labSaveDraft(); labStop(); LAB.context = null; LAB.owner = null;
@@ -450,18 +450,17 @@ window.EgeLearningSections = function (bridge) {
       if (btn.dataset.learningLab === 'task') {
         const t = pycTask(btn.dataset.task); if (!t) return;
         ctx.task = t.id; ctx.label = t.h; ctx.condition = t.cond;
-        ctx.code = PY.task?.id === 'pyc:' + t.id ? $('#pyCode').value : readCode('pyc:' + t.id) || t.practice?.starter || '';
-        ctx.stdin = t.practice?.stdin || ''; ctx.files = t.files || [];
-        openLab('code', ctx);
+        learningOpenCodeLab(ctx, pycPyTask(t, t.h));
       } else { LAB.mode = btn.dataset.learningLab; openLab('tasks', ctx); }
       return;
     }
     const slide = e.target.closest('[data-learning-slide]');
     if (slide && appState.DECK) {
-      const [i, k] = slide.dataset.learningSlide.split(':').map(Number), sl = appState.DECK.slides[i];
-      const block = sl.t === 'codes' ? sl.blocks[k] : sl;
-      const ctx = learningLabContext(); ctx.task = null; ctx.code = block.code; ctx.files = block.files || sl.files || []; ctx.label = sl.h;
-      openLab('code', ctx);
+      const program = courseSlideProgram(slide.dataset.learningSlide);
+      if (!program) return;
+      const ctx = learningLabContext();
+      ctx.label = appState.DECK.slides[Number(slide.dataset.learningSlide.split(':')[0])].h;
+      learningOpenCodeLab(ctx, program);
     }
   });
 
@@ -651,7 +650,7 @@ window.EgeLearningSections = function (bridge) {
       ${li + 1 < d.levels ? `<p class="fm-note">${li + 1 < m.open ? '🔓 Следующий уровень уже открыт.' : `Решите ${lv.need} ${plural(lv.need, 'задачу', 'задачи', 'задач')} — откроется уровень ${li + 2}.`}</p>` : ''}
       <nav class="learning-tasks" aria-label="Задачи урока">${lv.tasks.map((t, i) => `<button type="button" class="btn${t.id === PYC_FOCUS ? ' primary' : ''}" data-pyc-focus="${esc(t.id)}" aria-pressed="${t.id === PYC_FOCUS}">${t.ok ? '✓ ' : ''}${i + 1}. ${esc(t.h)}</button>`).join('')}</nav>
       <div class="pyc-tasks">${lv.tasks.filter(t => t.id === PYC_FOCUS).map(t => pycTaskHtml(t, lv.tasks.indexOf(t))).join('')}</div>
-      <p class="fm-note">Прогресс задач хранится в аккаунте. Код и место остановки — в этом браузере.</p>
+      <p class="fm-note">В аккаунте сохраняются прогресс и код, отправленный на проверку. Незавершённые правки и место остановки сохраняются в этом браузере.</p>
       ${li + 1 < d.levels && li + 1 < m.open ? `<button type="button" class="btn primary pyc-next" data-pyc-lv="${mid}:${li + 1}">Уровень ${li + 2}: ${esc(m.levels[li + 1].title)} →</button>` : ''}
     </div>`;
     if (has) renderDeck();
@@ -678,7 +677,7 @@ window.EgeLearningSections = function (bridge) {
         <button type="button" class="btn" data-learning-lab="task" data-task="${esc(t.id)}">По шагам в лаборатории</button>
         ${t.practice ? `<button type="button" class="btn" data-pyc-tests="${esc(t.id)}">Проверить код на ${t.practice.cases.length} примерах</button>` : ''}
         ${graded ? '' : `<form class="pyc-form" data-pyc-form="${esc(t.id)}" autocomplete="off">
-          <input class="inp pyc-ans" maxlength="300" placeholder="${t.ok ? 'Решено ✓' : 'Ответ'}" value="${t.ok && t.ans ? esc(t.ans) : ''}"${t.ok ? ' readonly' : ''}>
+          <input class="inp pyc-ans" maxlength="300" placeholder="${t.ok ? 'Решено ✓' : 'Ответ'}" value="${esc(t.ok ? t.ans || '' : readJSON(codeKey('pyc-answer:' + t.id)) ?? '')}"${t.ok ? ' readonly' : ''}>
           ${t.ok ? '' : '<button type="submit" class="btn primary">Проверить</button>'}
         </form>`}
         <span class="pyc-msg" aria-live="polite"></span>
@@ -696,25 +695,22 @@ window.EgeLearningSections = function (bridge) {
   }
   const pycTask = id => PYC_L && PYC_L.level.tasks.find(t => t.id === id);
   function pycPyTask(t, label) {
-    return { id: 'pyc:' + t.id, n: PYC_L.n || 0, pyc: true, label, att: (t.files || []).map(f => ({ name: f.name, href: f.url })) };
+    return { id: 'pyc:' + t.id, n: PYC_L.n || 0, pyc: true, label,
+      starter: t.submitted_code ?? t.practice?.starter ?? '', stdin: t.practice?.stdin ?? '',
+      att: (t.files || []).map(f => ({ name: f.name, href: f.url })) };
   }
-  /** Редактор Python для задачи курса: файлы задачи уже лежат рядом с кодом. */
-  function pycOpenPy(id, code) {
+  function pycOpenPy(id, solution) {
     const t = pycTask(id);
     if (!t) return;
-    const alreadyEditing = pyOpen() && PY.task?.id === 'pyc:' + id;
     const k = PYC_L.level.tasks.indexOf(t) + 1;
-    appState.PYC_PY = pycPyTask(t, `${pycLabel(PYC_L)} · ур. ${PYC_L.l + 1} · задача ${k}`);
+    const program = pycPyTask(t, `${pycLabel(PYC_L)} · ур. ${PYC_L.l + 1} · задача ${k}`);
+    if (solution != null) {
+      program.id = 'pyc-solution:' + id;
+      program.label += ' · разбор';
+      program.starter = solution;
+    }
+    appState.PYC_PY = program;
     if (pyOpen()) pySync(); else togglePy(true);
-    if (t.practice && !alreadyEditing) {
-      $('#pyIn').value = t.practice.stdin;
-      if (code == null && readCode('pyc:' + id) == null) code = t.practice.starter || '';
-    }
-    if (code != null) {
-      const ta = $('#pyCode');
-      ta.value = code;
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    }
   }
   async function pycCheck(id, form) {
     const inp = form.querySelector('.pyc-ans');
@@ -722,7 +718,7 @@ window.EgeLearningSections = function (bridge) {
     if (!answer) { inp.focus(); return; }
     const pid = 'pyc:' + id;
     const code = PY.task && PY.task.id === pid ? $('#pyCode').value : readCode(pid);
-    return pycSubmit(id, form, { answer, code: code || '' });
+    return pycSubmit(id, form, code == null ? {answer} : {answer, code});
   }
   async function pycSubmit(id, form, data) {
     const box = form.closest('.pyc-task'), msg = box.querySelector('.pyc-msg');
@@ -757,6 +753,7 @@ window.EgeLearningSections = function (bridge) {
       t.ok = true;
       t.ans = r.ans;
       if (t.worksheet) writeJSON(pycSheetKey(t), null);
+      if (data.answer) writeJSON(codeKey('pyc-answer:' + id), null);
       if (t.practice?.graded && PY.task?.id === 'pyc:' + id) $('#pycDockStatus').textContent = 'Все наборы пройдены. Задача зачтена.';
       toast(r.opened ? 'Верно. Открыт следующий уровень' : '✅ Верно!', r.opened ? 4000 : 2000);
       if (r.opened) { await pycLoad().catch(() => {}); }
@@ -811,7 +808,11 @@ window.EgeLearningSections = function (bridge) {
     pycCheck(f.dataset.pycForm, f);
   });
   trainerEl.addEventListener('input', e => {
-    if (e.target.matches('.pyc-ans')) { const m = e.target.closest('.pyc-task').querySelector('.pyc-msg'); m.textContent = ''; m.className = 'pyc-msg'; }
+    if (e.target.matches('.pyc-ans')) {
+      const box = e.target.closest('[data-pyc-task]'), msg = box.querySelector('.pyc-msg');
+      writeJSON(codeKey('pyc-answer:' + box.dataset.pycTask), e.target.value);
+      msg.textContent = ''; msg.className = 'pyc-msg';
+    }
   });
   /** Учитель задал пароль, закрыл курс всем или выключил его — замок и экран курса обновляются сразу. */
   function refreshLearningAccess(changed, pythonSettings) {
@@ -969,6 +970,20 @@ except (ValueError, OverflowError, RecursionError) as exc:
       <div class="pyc-re-spans">${parts.join(' ') || 'Совпадений нет'}</div>`;
   }
 
+  function pycRegexPattern(t) {
+    const local = readCode('pyc-re:' + t.id);
+    if (local !== null) return local;
+    // Submissions made by the regex editor contain a JSON-quoted pattern inside re.compile().
+    const prefix = 'import re\npattern = re.compile(', code = t.submitted_code || '';
+    if (code.startsWith(prefix) && code.endsWith(')')) {
+      try {
+        const pattern = JSON.parse(code.slice(prefix.length, -1));
+        if (typeof pattern === 'string') return pattern;
+      } catch { /* ordinary Python submissions need no conversion */ }
+    }
+    return '';
+  }
+
   function pycRegexHtml(t) {
     const spec = t.regex, example = spec.samples[0];
     const method = {finditer: 're.finditer · m.span()', overlap: 're.finditer · m.span(1)', fullmatch: 're.fullmatch'}[spec.mode];
@@ -976,12 +991,12 @@ except (ValueError, OverflowError, RecursionError) as exc:
       <div class="pyc-re-example"><b>Ожидаемые совпадения</b>${pycRegexRanges(example, spec.example_spans)}</div>
       <fieldset><label>Шаблон Python re <small>${method}</small>
         <input class="inp" data-re-pattern maxlength="240" spellcheck="false" autocapitalize="off" required
-          aria-describedby="re-pattern-help-${esc(t.id)}" value="${esc(readCode('pyc-re:' + t.id) || '')}"></label>
+          aria-describedby="re-pattern-help-${esc(t.id)}" value="${esc(pycRegexPattern(t))}"></label>
         <small id="re-pattern-help-${esc(t.id)}">Введи содержимое строки <code>r'…'</code> без кавычек.</small>
         <div class="pyc-re-actions"><button type="submit" class="btn primary">Проверить шаблон</button>
           <button class="btn" type="button" data-re-stop hidden>Остановить</button></div>
         <details class="pyc-more"><summary>Попробовать на своей строке</summary>
-          <label>Текст для поиска<textarea class="inp" data-re-text rows="2" maxlength="160" spellcheck="false" autocapitalize="off">${esc(example)}</textarea></label>
+          <label>Текст для поиска<textarea class="inp" data-re-text rows="2" maxlength="160" spellcheck="false" autocapitalize="off">${esc(readJSON(codeKey('pyc-re-text:' + t.id)) ?? example)}</textarea></label>
           <button class="btn" type="button" data-re-preview>Показать совпадения</button></details>
       </fieldset>
       <div class="pyc-msg" aria-live="polite">${t.ok ? 'Задача зачтена. Можно попробовать другой шаблон.' : ''}</div>
@@ -1069,6 +1084,7 @@ except (ValueError, OverflowError, RecursionError) as exc:
     if (!form) return;
     if (form.contains(PYC_TEST?.button || null)) pycStopTests();
     form.querySelector('.pyc-msg').textContent = '';
+    if (e.target.matches('[data-re-text]')) writeJSON(codeKey('pyc-re-text:' + form.dataset.pycRegex), e.target.value);
     if (e.target.matches('[data-re-pattern]')) writeCode('pyc-re:' + form.dataset.pycRegex, e.target.value);
   });
 
@@ -1274,7 +1290,16 @@ except (ValueError, OverflowError, RecursionError) as exc:
   const labActive = () => appState.courseShown && appState.pageKind === 'lab' && !!$('#labRoot');
   const labFmt = n => n.toLocaleString('ru-RU');
   const labIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>';
-  function labSaveDraft() { if (LAB.context) { LAB.context.code = LAB.code; LAB.context.stdin = LAB.stdin; if (LAB.context.task) writeCode('pyc:' + LAB.context.task, LAB.code); } else writeJSON(codeKey('laboratory'), { code: LAB.code, stdin: LAB.stdin }); }
+  function labSaveDraft() {
+    if (!LAB.context) {
+      writeJSON(codeKey('laboratory'), {code: LAB.code, stdin: LAB.stdin});
+      return;
+    }
+    const ctx = LAB.context;
+    if (ctx.draft && ctx.code !== LAB.code) writeCode(ctx.draft, LAB.code);
+    if (ctx.draft && ctx.stdin !== LAB.stdin) writeJSON(codeKey('stdin:' + ctx.draft), LAB.stdin);
+    ctx.code = LAB.code; ctx.stdin = LAB.stdin;
+  }
   function labPause() { clearInterval(LAB.play); LAB.play = null; const b = $('#labPlay'); if (b) b.textContent = 'Воспроизвести'; }
   function labStop() {
     labPause();
@@ -1288,12 +1313,18 @@ except (ValueError, OverflowError, RecursionError) as exc:
     if (!['', 'tasks', 'code', 'bugs'].includes(view)) view = '';
     labStop();
     if (LAB.owner && LAB.owner !== codeKey('laboratory')) LAB.context = null;
-    if (context) LAB.context = context;
     if (LAB.owner !== codeKey('laboratory')) {
       const saved = readJSON(codeKey('laboratory'));
       LAB.code = saved && typeof saved.code === 'string' ? saved.code.slice(0, 30000) : LAB_EXAMPLES.sum[1];
       LAB.stdin = saved && typeof saved.stdin === 'string' ? saved.stdin.slice(0, 10000) : '';
       LAB.result = null; LAB.index = 0; LAB.owner = codeKey('laboratory');
+    }
+    if (context) {
+      LAB.context = context;
+      LAB.code = context.code ?? ''; LAB.stdin = context.stdin ?? '';
+      LAB.result = null; LAB.index = 0;
+      // The lab now owns edits. Reopening this dock must read them, even for the same task.
+      if (context.draft && PY.task?.id === context.draft) { PY.task = null; PY.draft = null; }
     }
     if (isNarrow()) setSideOpen(false);
     if (pyOpen()) togglePy(false);
@@ -1313,8 +1344,6 @@ except (ValueError, OverflowError, RecursionError) as exc:
         if (!current() || ticket !== labLoadId || appState.pageKind !== 'lab' || !appState.courseShown) return;
       } catch (err) { if (current() && ticket === labLoadId && appState.pageKind === 'lab') { trainerEl.innerHTML = '<p class="fm-note">Не удалось проверить доступ. Открой лабораторию ещё раз.</p>'; netError(err); } return; }
     }
-    if (context) { LAB.code = context.code || ''; LAB.stdin = context.stdin || ''; LAB.result = null; LAB.index = 0; }
-    else if (LAB.context) { LAB.code = LAB.context.code || ''; LAB.stdin = LAB.context.stdin || ''; }
 
     if (view === 'tasks' && target && courseCoverage?.labs?.some(m => m.id === target)) LAB.mode = target;
     document.body.classList.add('lab-open');
@@ -2082,7 +2111,7 @@ except (ValueError, OverflowError, RecursionError) as exc:
   const bugActive = () => labActive() && LAB.view === 'bugs' && !!$('#bugRoot');
   const bugCase = () => (BUG.cases || []).find(c => c.id === BUG.cur) || null;
   const bugDraftKey = id => codeKey('bug:' + id);
-  const bugCode = c => { const d = readJSON(bugDraftKey(c.id)); return d && typeof d.code === 'string' ? d.code.slice(0, 20000) : c.code; };
+  const bugCode = c => { const d = readJSON(bugDraftKey(c.id)); return d && typeof d.code === 'string' ? d.code.slice(0, 20000) : c.submitted_code ?? c.code; };
   const BUG_ERR = {
     ZeroDivisionError: 'деление на ноль', IndexError: 'обращение к элементу, которого нет в списке или строке',
     NameError: 'используется имя, которое нигде не задано', TypeError: 'операция с неподходящим типом данных',
@@ -2186,7 +2215,7 @@ except (ValueError, OverflowError, RecursionError) as exc:
             <button type="button" class="btn ghost" data-bug-act="explain" id="bugExplainBtn" hidden>Показать разбор</button></div>
           <p class="lab-status" id="bugStatus" role="status">Ctrl+Enter — самопроверка. Код выполняется в браузере; это не независимая проверка решения.</p>
           <details class="bug-own"><summary>Запустить на своих данных</summary>
-            <textarea class="inp" id="bugStdin" rows="3" maxlength="10000" spellcheck="false" placeholder="Входные данные для input()"></textarea>
+            <textarea class="inp" id="bugStdin" rows="3" maxlength="10000" spellcheck="false" placeholder="Входные данные для input()">${esc(readJSON(codeKey('bug-stdin:' + c.id)) ?? '')}</textarea>
             <button type="button" class="btn" data-bug-act="run" id="bugOwnRun">Запустить</button><pre id="bugOwnOut" class="bug-out" hidden></pre></details>
           <div id="bugResult"></div>
         </section></div>`;
@@ -2350,7 +2379,7 @@ except (ValueError, OverflowError, RecursionError) as exc:
     if (act === 'reset') {
       if ($('#bugCode').value !== c.code && !confirm('Вернуть исходное решение? Твои правки пропадут.')) return;
       bugStop(); bugSetBusy(false);
-      $('#bugCode').value = c.code; try { localStorage.removeItem(bugDraftKey(c.id)); } catch (x) { /* не страшно */ }
+      $('#bugCode').value = c.code; writeJSON(bugDraftKey(c.id), {code: c.code});
       delete BUG.results[c.id]; bugSyncEditor(); bugRenderResult(); $('#bugStatus').textContent = 'Код возвращён к исходному.';
     }
     if (act === 'explain') {
@@ -2361,10 +2390,13 @@ except (ValueError, OverflowError, RecursionError) as exc:
     }
   });
   trainerEl.addEventListener('input', e => {
-    if (!bugActive() || e.target.id !== 'bugCode') return;
+    if (!bugActive()) return;
     const c = bugCase();
-    writeJSON(bugDraftKey(c.id), { code: e.target.value });
-    bugSyncEditor();
+    if (e.target.id === 'bugStdin') writeJSON(codeKey('bug-stdin:' + c.id), e.target.value);
+    if (e.target.id === 'bugCode') {
+      writeJSON(bugDraftKey(c.id), { code: e.target.value });
+      bugSyncEditor();
+    }
   });
   function bugScrollHl() {
     const ta = $('#bugCode'), inner = $('#bugCodeHl')?.firstElementChild;

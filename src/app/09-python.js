@@ -2,19 +2,35 @@
   // Настоящий CPython (Pyodide) в отдельном потоке: math, itertools, functools, ipaddress, re, string, collections…
   // Файлы задания лежат рядом с кодом — open('17.txt') работает. Черепашка для №6 рисует на холсте.
   const PY_BTN = '<button type="button" class="icon-btn py-btn" id="pyBtn" title="Решить на Python прямо здесь">Python</button>';
-  const PY = { worker: null, ready: false, running: false, task: null, draft: null, revision: 0, attTimer: null, sent: {} };
+  const PY = { worker: null, ready: false, running: false, task: null, draft: null, revision: 0, sent: {} };
+  const pyAttachments = new Map();
   const pyOpen = () => !$('#pyDock').hidden;
-  const pyTaskNow = () => (courseShown && pageKind === 'pyc' ? PYC_PY
+  const pyTaskNow = () => (courseShown && (pageKind === 'pyc' || (DECK && pageKind === null)) ? PYC_PY
     : (examShown && EX ? byId.get((EX.items[EX.cur] || {}).id) : cur && cur.task)) || null;
 
   // ------------------------------------------------------------ маркер поверх условия
   // Рисунки — штрихи в долях ширины условия (при смене ширины окна не съезжают); у каждого задания свои,
-  // живут до перезагрузки страницы. Ластик стирает штрих целиком.
+  // сохраняются на устройстве для этого ученика и работы. Ластик стирает штрих целиком.
   const MARK_BTN = '<button type="button" class="icon-btn mark-btn" id="markBtn" title="Маркер — рисовать поверх условия" aria-pressed="false">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>Маркер</span></button>';
   const MARK_COLORS = [['#ef4444', 'Красный'], ['#3b82f6', 'Синий'], ['#22c55e', 'Зелёный']];
   const MARK = { on: false, tool: 'pen', color: MARK_COLORS[0][0], strokes: new Map(), cv: null, cond: null, key: null, ro: null, drawing: null };
   const markStrokes = () => { if (!MARK.strokes.has(MARK.key)) MARK.strokes.set(MARK.key, []); return MARK.strokes.get(MARK.key); };
+  function markSave(key) {
+    const strokes = MARK.strokes.get(key);
+    if (strokes) writeJSON('egeTrainer.mark.' + key, strokes);
+  }
+  window.addEventListener('pagehide', () => { if (MARK.drawing) markSave(MARK.key); });
+  window.addEventListener('egeshka:session-ended', () => {
+    if (bdOpen()) toggleBoard(false);
+    BD.task = null; BD.drawing = null; BD.strokes = [];
+    if (MARK.drawing) markSave(MARK.key);
+    MARK.ro?.disconnect();
+    MARK.cv?.remove();
+    MARK.drawing = MARK.key = MARK.cv = MARK.cond = null;
+    MARK.strokes.clear();
+    markSetOn(false);
+  });
 
   function markRedraw() {
     const cv = MARK.cv, cond = MARK.cond;
@@ -41,10 +57,16 @@
     // слайд курса или условие задания; у каждого слайда свой рисунок
     const stage = courseShown && DECK && $('#crsDeck .crs-stage');
     const cond = stage || $('#cond'), t = stage ? null : pyTaskNow();
-    const key = stage ? `deck:${DECK.n}:${deckI}` : t && t.id;
+    const key = stage ? drawingScope(null, `deck:${DECK.n}:${deckI}`) : t && drawingScope(t);
     if (!cond || !key) { MARK.cv = MARK.cond = null; return; }
     if (MARK.cond === cond && MARK.cv && MARK.cv.isConnected && MARK.key === key) return;
+    if (MARK.drawing) markSave(MARK.key);
     if (MARK.cv && MARK.cv.isConnected) MARK.cv.remove();
+    if (!MARK.strokes.has(key)) {
+      const saved = readJSON('egeTrainer.mark.' + key);
+      if (Array.isArray(saved)) MARK.strokes.set(key, saved);
+    }
+    MARK.drawing = null;
     MARK.key = key; MARK.cond = cond;
     cond.classList.add('mark-host');
     const cv = document.createElement('canvas');
@@ -73,16 +95,24 @@
   function markDown(e) {
     if (!MARK.on) return;
     e.preventDefault();
-    MARK.cv.setPointerCapture(e.pointerId);
+    const canvas = MARK.cv, key = MARK.key;
+    canvas.setPointerCapture(e.pointerId);
     const pt = markPoint(e);
     if (MARK.tool === 'eraser') { MARK.drawing = 'erase'; markErase(pt); }
     else { MARK.drawing = { c: MARK.color, p: [pt] }; markStrokes().push(MARK.drawing); markRedraw(); }
     const move = ev => {
+      if (MARK.cv !== canvas) return;
       const p = markPoint(ev);
       if (MARK.drawing === 'erase') markErase(p);
       else if (MARK.drawing) { MARK.drawing.p.push(p); markRedraw(); }
     };
-    const up = () => { MARK.drawing = null; MARK.cv.removeEventListener('pointermove', move); MARK.cv.removeEventListener('pointerup', up); MARK.cv.removeEventListener('pointercancel', up); };
+    const up = () => {
+      if (MARK.cv === canvas) MARK.drawing = null;
+      markSave(key);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+    };
     MARK.cv.addEventListener('pointermove', move);
     MARK.cv.addEventListener('pointerup', up);
     MARK.cv.addEventListener('pointercancel', up);
@@ -111,7 +141,11 @@
     if (sw) { MARK.color = sw.dataset.mcolor; MARK.tool = 'pen'; markSetOn(true); return; }
     const tl = e.target.closest('[data-mtool]');
     if (tl) {
-      if (tl.dataset.mtool === 'clear') { MARK.strokes.set(MARK.key, []); markRedraw(); return; }
+      if (tl.dataset.mtool === 'clear') {
+        MARK.strokes.set(MARK.key, []);
+        markSave(MARK.key);
+        markRedraw(); return;
+      }
       MARK.tool = MARK.tool === 'eraser' ? 'pen' : 'eraser'; markSetOn(true);
     }
   });
@@ -119,32 +153,42 @@
   new MutationObserver(() => { if ($('#cond') && (!MARK.cond || !MARK.cond.isConnected || MARK.cond !== $('#cond'))) markAttach(); })
     .observe(trainerEl, { childList: true });
   const codeKey = id => `egeshka.code.${student ? student.sid : 'local'}.${id}`;
-  // На вкладку нужен только последний незавершённый черновик обычной тренировки.
-  function trainingDraft(tid, resume) {
-    const slot = codeKey('training'), prefix = `training:${tid}:`;
-    const key = prefix + (window.crypto?.randomUUID?.() || Date.now() + '-' + Math.random());
+  function trainingDraft(tid, scope) {
+    if (scope) return `training-scope:${encodeURIComponent(scope)}:${tid}`;
+    const key = `training:${tid}`;
     try {
-      const old = sessionStorage.getItem(slot);
-      if (resume && old?.startsWith(prefix)) return old;
-      if (old) sessionStorage.removeItem(codeKey(old));
-      sessionStorage.setItem(slot, key);
-    } catch (e) { /* редактор остаётся доступен */ }
+      // The old tab kept one attempt-specific draft. It is unambiguously ordinary training.
+      const old = sessionStorage.getItem(codeKey('training'));
+      if (old?.startsWith(key + ':') && readCode(key) === null) {
+        const code = sessionStorage.getItem(codeKey(old));
+        if (code !== null) writeCode(key, code);
+      }
+    } catch (e) { /* the scoped server copy remains available */ }
     return key;
   }
-  const codeStore = id => id.startsWith('training:') ? sessionStorage : localStorage;
-  function readCode(id) { try { return id ? codeStore(id).getItem(codeKey(id)) : null; } catch (e) { return null; } }
+  const codeStore = () => isTemp() ? sessionStorage : localStorage;
+  function readCode(id) {
+    if (!id) return null;
+    try {
+      const store = codeStore(), key = codeKey(id);
+      let value = store.getItem(key);
+      if (value === null && store === sessionStorage) {
+        value = localStorage.getItem(key);     // drafts on shared computers from before session-scoped storage
+        if (value !== null) store.setItem(key, value);
+      }
+      return value;
+    } catch (e) { return null; }
+  }
   function writeCode(id, code) {
     if (!id) return;
     try {
-      const store = codeStore(id);
-      if (code.trim() || id.startsWith('work:')) store.setItem(codeKey(id), code);
-      else store.removeItem(codeKey(id));
+      codeStore().setItem(codeKey(id), code);
     } catch (e) { /* нет места */ }
   }
   function pyDraftFor(t) {
     if (!t) return null;
     if (t.pyc) return t.id;
-    if (examShown && EX) return `exam:${EX.id}:${t.id}`;
+    if (examShown && EX) return examPythonDraft(EX, t.id);
     return cur?.task.id === t.id ? cur.pyDraft : null;
   }
   const editorDraft = () => PY.task && (PY.task.pyc ? PY.task.id : PY.draft);
@@ -152,9 +196,11 @@
   // contexts before switching accounts, including checks running in other views.
   function pyDisposeSession() {
     if (editorDraft() && $('#pyCode').value) writeCode(editorDraft(), $('#pyCode').value);
+    pyResetDraftSync();
     ++PY.revision;
     if (PY.worker) PY.worker.terminate();
-    clearTimeout(PY.attTimer);
+    for (const entry of pyAttachments.values()) { clearTimeout(entry.timer); pySendAttachment(entry); }
+    pyAttachments.clear();
     Object.assign(PY, { worker: null, ready: false, running: false, task: null, draft: null, sent: {} });
     resetLearningSession();
     for (const id of ['pyCode', 'pyIn', 'labCode', 'labStdin']) if ($('#' + id)) $('#' + id).value = '';
@@ -252,7 +298,7 @@
     $('#pyDock').hidden = !open;
     document.body.classList.toggle('py-open', open);
     $$('#pyBtn').forEach(b => b.classList.toggle('on', open));
-    if (!open) return;
+    if (!open) { pyFlushDrafts(); return; }
     ensureWorker();
     pySync();
     $('#pyCode').focus();
@@ -263,13 +309,14 @@
     const t = pyTaskNow();
     const draft = pyDraftFor(t);
     if (PY.task?.id === t?.id && editorDraft() === draft) return;
-    clearTimeout(PY.attTimer);
+    pyFlushDrafts();
     if (PY.running) pyStop();
     PY.task = t;
     PY.draft = draft;
-    const revision = ++PY.revision;
-    $('#pyIn').value = '';
-    $('#pyCode').value = readCode(draft) ?? pyStarter(t);
+    ++PY.revision;
+    $('#pyIn').value = t?.pyc ? readJSON(codeKey('stdin:' + t.id)) ?? t.stdin ?? '' : '';
+    $('#pyCode').value = readCode(draft) ?? (t?.pyc ? t.starter ?? '' : pyStarter(t));
+    pyDraftStatus(null);
     updateGutter();
     $('#pyOut').textContent = '';
     pyStale(false); PY.ran = null;
@@ -286,22 +333,10 @@
     $('#pyFiles').innerHTML = files.length
       ? 'Файлы рядом с кодом: ' + files.map(f => `<code>open('${esc(f.name)}')</code>`).join(' ')
       : (t.att || []).length ? 'Файлы этого задания лежат на другом сайте — скачайте их кнопкой под условием.' : '';
-    pyAttState(PY.sent[draft] != null ? 'ok' : 'wait');
-    $('#pyAttach').hidden = !SERVER || !student || !!t.pyc;
-    const assignment = !t.pyc && !examShown && cur?.pyAssignment;
-    if (SERVER && student && assignment && readCode(draft) === null) {
-      // На другом устройстве доступно только решение, уже прикреплённое к этой работе.
-      try {
-        const sid = student.sid;
-        const r = await api(`solution?task=${encodeURIComponent(t.id)}&assignment=${assignment}`);
-        if (!r.code || sid !== student?.sid || revision !== PY.revision || editorDraft() !== draft) return;
-        $('#pyCode').value = r.code;
-        writeCode(draft, r.code);
-        PY.sent[draft] = r.code;
-        pyAttState('ok');
-        updateGutter();
-      } catch (e) { /* можно работать с локальным черновиком */ }
-    }
+    pyAttState(PY.sent[draft] === $('#pyCode').value ? 'ok' : 'wait');
+    $('#pyAttach').hidden = !SERVER || !student || !!t.pyc || examShown || !!draft?.startsWith('training-scope:');
+    const doc = pyDraftDocument(t, draft);
+    if (doc) await pyRestoreDraft(doc);
   }
   /** Код поменяли после запуска — вывод ниже ещё от старого кода: приглушаем его и подсказываем перезапустить. */
   function pyStale(on) {
@@ -768,17 +803,26 @@
   $('#pyClose').addEventListener('click', () => togglePy(false));
   $('#pyToBd').addEventListener('click', () => toggleBoard(true));
   $('#pyCode').addEventListener('keydown', editKey);
+  $('#pyIn').addEventListener('input', e => {
+    if (PY.task?.pyc) writeJSON(codeKey('stdin:' + PY.task.id), e.target.value);
+  });
   $('#pyCode').addEventListener('input', () => {
     updateGutter();
     if (!PY.running && PY.ran != null && $('#pyOut').textContent) pyStale($('#pyCode').value !== PY.ran);
-    const t = PY.task, draft = editorDraft(), code = $('#pyCode').value;
+    const draft = editorDraft(), code = $('#pyCode').value;
     ++PY.revision;
     writeCode(draft, code);
-    clearTimeout(PY.attTimer);
-    if (t && PY.sent[draft] != null && code !== PY.sent[draft]) {
-      pyAttState('edit');
-      PY.attTimer = setTimeout(() => { if (editorDraft() === draft) autoAttach(t.id); }, 6000);
-    } else if (t && PY.sent[draft] != null) pyAttState('ok');
+    const doc = pyDocuments.get(draft);
+    if (doc) pyEditDraft(doc, code);
+    if (pyAttachments.has(draft) || PY.sent[draft] != null) {
+      const entry = pyAttachmentEntry(PY.task.id, draft);
+      if (entry) {
+        entry.code = code;
+        clearTimeout(entry.timer);
+        pyAttState(PY.sent[draft] === code ? 'ok' : 'edit');
+        if (code.trim()) entry.timer = setTimeout(() => pySendAttachment(entry), 6000);
+      }
+    }
   });
   $('#pyCode').addEventListener('scroll', syncScroll);
   // курсор переехал — пересчитать подсветку парной скобки
@@ -807,20 +851,47 @@
     el.textContent = st === 'ok' ? '📎 Решение прикреплено ✓' : st === 'edit' ? '📎 Изменения прикрепятся сами…' : '📎 прикрепится при проверке';
   }
 
-  /** Код из редактора Python к этому заданию — прикрепить как решение (при «Сдать ответ»). true — прикрепили. */
+  function pyAttachmentEntry(tid, draft) {
+    const previous = pyAttachments.get(draft);
+    if (previous) return previous;
+    if (!SERVER || !student || !draft || draft.startsWith('training-scope:') || examShown || pyTaskNow()?.pyc || pyDraftFor(pyTaskNow()) !== draft) return null;
+    const target = { task: tid, assignment: cur?.pyAssignment || 0 };
+    const work = cur?.why?.a;
+    if (target.assignment && (work?.started || work?.created)) target.generation = work.started || work.created;
+    const entry = { draft, sid: student.sid, target };
+    pyAttachments.set(draft, entry);
+    return entry;
+  }
+
+  async function pySendAttachment(entry) {
+    clearTimeout(entry.timer);
+    if (entry.sending) return entry.sending;
+    const valid = () => student?.sid === entry.sid && pyAttachments.get(entry.draft) === entry;
+    entry.sending = (async () => {
+      while (valid() && entry.code?.trim()) {
+        const code = entry.code;
+        if (PY.sent[entry.draft] === code) return true;
+        try {
+          const result = await api('solution', { ...entry.target, code });
+          if (!result.ok || !valid()) return false;
+          PY.sent[entry.draft] = code;
+          if (editorDraft() === entry.draft && $('#pyCode').value === code) pyAttState('ok');
+        } catch (_) { return false; }
+      }
+      return false;
+    })();
+    try { return await entry.sending; } finally { entry.sending = null; }
+  }
+
+  /** Only checking an answer attaches a private draft to the teacher's journal. */
   async function autoAttach(tid) {
     const task = pyTaskNow(), draft = pyDraftFor(task);
-    if (!SERVER || !student || !draft || task.id !== tid) return false;
+    if (task?.id !== tid) return false;
     const code = editorDraft() === draft ? $('#pyCode').value : readCode(draft);
-    if (!code || !code.trim()) return false;
-    if (PY.sent[draft] === code) return true;
-    const sid = student.sid;
-    const assignment = (!examShown && cur?.pyAssignment) || 0;
-    try {
-      await api('solution', { task: tid, assignment, code });
-      if (student?.sid !== sid) return false;
-      PY.sent[draft] = code;
-      if (editorDraft() === draft && $('#pyCode').value === code) pyAttState('ok');      return true;
-    } catch (e) { return false; }
+    if (!code?.trim()) return false;
+    const entry = pyAttachmentEntry(tid, draft);
+    if (!entry) return false;
+    entry.code = code;
+    return pySendAttachment(entry);
   }
 
