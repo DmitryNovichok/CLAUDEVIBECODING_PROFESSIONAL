@@ -3612,8 +3612,9 @@ class ServerTest(unittest.TestCase):
             db.x("INSERT INTO coins(student_id, ts, delta, reason) VALUES(?,?,?, 'grant')", (sid, time.time(), 2000))
         self.req("POST", "/api/gifts/buy", {"gift": "cake"}, tokA)
         cat = next(g for g in self.req("GET", "/api/gifts", token=tokA)[1]["mine"] if g["gift"] == "cake")
-        # выставить: цена в пределах; пока на рынке — ни улучшить, ни продать сразу
-        self.assertEqual(self.req("POST", "/api/gifts/list", {"id": cat["id"], "price": 3}, tokA)[0], 400)
+        # Старое поле price задаёт цену выкупа, даже если она меньше оценки сайта.
+        status, cheap = self.req("POST", "/api/gifts/list", {"id": cat["id"], "price": 3}, tokA)
+        self.assertEqual((status, cheap["start"], cheap["buy_now"]), (200, 3, 3))
         self.assertEqual(self.req("POST", "/api/gifts/list", {"id": cat["id"], "price": 200}, tokB)[0], 404)       # чужой
         st, r = self.req("POST", "/api/gifts/list", {"id": cat["id"], "price": 200}, tokA)
         F = server.market_fee_amt(200, server.MARKET_FEE_SELL, cat["mk_ref"])   # с части выше 1,5 рыночных цен — комиссия больше
@@ -4812,7 +4813,7 @@ class ServerTest(unittest.TestCase):
         self.assertGreaterEqual(pts[k + 7]["p"], pts[k]["p"])
 
     def test_market_rules(self):
-        # «купить сразу» — не дороже 3 рыночных цен; торги — 1, 6 или 24 ч, без ставок лот снимается; рыночная цена есть всегда
+        # Старт и выкуп свободные. Лот без ставок снимается по истечении выбранного срока.
         db = server.APP.db
         tokA, tokB = self.login("Рыночный Роман"), self.login("Лотов Лев")
         for t in (tokA, tokB):
@@ -4822,24 +4823,28 @@ class ServerTest(unittest.TestCase):
             self.req("POST", "/api/gifts/buy", {"gift": "tulip"}, tokA)
         G = self.req("GET", "/api/gifts", token=tokA)[1]
         tl = [g for g in G["mine"] if g["gift"] == "tulip"]
-        shop = server.market_ref("tulip", None, None, None)
         self.assertIsNotNone(tl[0]["mk_typ"])
-        self.assertEqual((tl[0]["mk_max"], G["auc_hours"], G["auc_hours_set"]), (3 * shop, 24, [1, 6, 24]))
-        st, r = self.req("POST", "/api/gifts/list", {"id": tl[0]["id"], "price": 3 * shop + 1}, tokA)
-        self.assertEqual(st, 400)
-        self.assertIn(str(3 * shop), r["error"])
+        self.assertEqual((G["auc_hours"], G["auc_hours_set"]), (24, [1, 6, 24]))
         offer = tl[0]
-        for opening in (offer["mk_start"] - 1, offer["mk_max"] + 1):
-            self.assertEqual(self.req("POST", "/api/gifts/list", {"id": offer["id"], "start": opening}, tokA)[0], 400)
-        opening = offer["mk_suggest"]
-        status, lot = self.req("POST", "/api/gifts/list", {"id": offer["id"], "start": opening}, tokA)
-        self.assertEqual((status, lot["start"]), (200, opening))
-        self.assertEqual(db.q("SELECT listed FROM gifts WHERE id=?", (offer["id"],), one=True)[0], opening)
+        for fields in ({"start": 0}, {"start": -1}, {"buy_now": -3}, {"start": 1.5}, {"buy_now": "1.5"},
+                       {"start": True}, {"buy_now": 2**63}, {"start": 10, "buy_now": 9}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.req("POST", "/api/gifts/list", {"id": offer["id"], **fields}, tokA)[0], 400)
+        opening = 50_001
+        status, lot = self.req("POST", "/api/gifts/list", {"id": offer["id"], "start": opening, "buy_now": opening}, tokA)
+        self.assertEqual((status, lot["start"], lot["buy_now"]), (200, opening, opening))
+        st, err = self.req("POST", "/api/gifts/mbuy", {"id": offer["id"], "price": opening}, tokB)
+        self.assertEqual(st, 400)
+        self.assertIn("Не хватает монет", err["error"])
+        self.assertEqual(db.q("SELECT listed, bid_n FROM gifts WHERE id=?", (offer["id"],), one=True)[:], (opening, 0))
+        inv = self.req("GET", "/api/gifts", token=tokA)[1]
+        self.assertEqual(next(g["worth"] for g in inv["mine"] if g["id"] == offer["id"]), offer["worth"])
         self.assertEqual(self.req("POST", "/api/gifts/unlist", {"id": offer["id"]}, tokA)[0], 200)
 
-        for g, p in ((tl[0], 40), (tl[1], 60)):
-            self.assertEqual(self.req("POST", "/api/gifts/list", {"id": g["id"], "price": p}, tokA)[0], 200)
-            self.assertEqual(self.req("POST", "/api/gifts/mbuy", {"id": g["id"], "price": p}, tokB)[0], 200)
+        for g, p in ((tl[0], 1), (tl[1], 60)):
+            self.assertEqual(self.req("POST", "/api/gifts/list", {"id": g["id"], "start": p, "buy_now": p}, tokA)[0], 200)
+            status, sale = self.req("POST", "/api/gifts/mbuy", {"id": g["id"], "price": p}, tokB)
+            self.assertEqual((status, sale["bought"], sale["price"]), (200, True, p))
         server._MKT_TYP.update(day=None)
         G = self.req("GET", "/api/gifts", token=tokA)[1]
         last = next(g for g in G["mine"] if g["id"] == tl[2]["id"])
@@ -4856,7 +4861,7 @@ class ServerTest(unittest.TestCase):
         self.assertIn(last["id"], [g["id"] for g in self.req("GET", "/api/gifts", token=tokA)[1]["mine"]])
 
     def test_auction(self):
-        # аукцион: старт — продажа сразу, ставка +5 %, ₿ замораживаются и возвращаются перебитому, защита от снайперов,
+        # Аукцион со стартом по умолчанию. Перебитую ставку возвращают вместе со сбором.
         # итог — подарок лидеру, продавцу — ставка минус 2,5 %, с покупателя — ставка плюс 2,5 % (замораживается вместе со ставкой)
         db = server.APP.db
         toks = [self.login(n) for n in ("Аукционов Артём", "Ставкин Семён", "Торгов Тимур")]
@@ -4880,7 +4885,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((st, r["bought"], r["game"]["coins"]), (200, False, coins[tB] - start - bf(start)))     # заморожено со сбором
         self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": start * 2}, tB)[0], 409)   # и так выше всех
         self.assertEqual(self.req("POST", "/api/gifts/unlist", {"id": g["id"]}, tA)[0], 409)                     # есть ставки
-        need = max(start + 1, math.ceil(start * 1.05))
+        need = start + 1
         mk = next(x for x in self.req("GET", "/api/gifts", token=tC)[1]["market"] if x["id"] == g["id"])
         self.assertEqual((mk["next"], mk["lead"]), (need, False))
         self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": need - 1}, tC)[0], 409)
@@ -4909,7 +4914,6 @@ class ServerTest(unittest.TestCase):
         self.req("POST", "/api/gifts/buy", {"gift": "cake"}, tA)
         h = next(x for x in self.req("GET", "/api/gifts", token=tA)[1]["mine"] if x["gift"] == "cake" and x["id"] != g["id"])
         bn = h["mk_start"] + 50
-        self.assertEqual(self.req("POST", "/api/gifts/list", {"id": h["id"], "buy_now": h["mk_max"] + 1}, tA)[0], 400)
         self.assertEqual(self.req("POST", "/api/gifts/list", {"id": h["id"], "buy_now": bn}, tA)[0], 200)
         self.req("POST", "/api/gifts/bid", {"id": h["id"], "amount": h["mk_start"]}, tB)
         cB = self.req("GET", "/api/gifts", token=tB)[1]["coins"]
@@ -4917,9 +4921,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((st, r["bought"], r["price"]), (200, True, bn))
         self.assertEqual(self.req("GET", "/api/gifts", token=tB)[1]["coins"], cB + h["mk_start"] + bf(h["mk_start"]))
         self.assertEqual(db.q("SELECT student_id FROM gifts WHERE id=?", (h["id"],), one=True)["student_id"], sids[2])
-        # в оценку — вторая ставка + 5 %: первая сделка — ставка Семёна (start) + шаг; «купить сразу» при ставке — тоже
+        # В журнале конкуренции фиксируется вторая ставка плюс один шаг.
         deals = db.q("SELECT price, signal, bidders FROM market_deals WHERE gift_id IN (?, ?) ORDER BY id", (g["id"], h["id"]))
-        self.assertEqual([tuple(d) for d in deals], [(need, need, 2), (bn, math.ceil(h["mk_start"] * 1.05), 2)])
+        self.assertEqual([tuple(d) for d in deals], [(need, need, 2), (bn, h["mk_start"] + 1, 2)])
         # перепродать сразу нельзя, выкупить свой проданный — тоже
         self.assertEqual(self.req("POST", "/api/gifts/list", {"id": g["id"]}, tC)[0], 409)
         db.x("UPDATE gifts SET market_ts=? WHERE id=?", (time.time() - 49 * 3600, g["id"]))
@@ -4927,10 +4931,12 @@ class ServerTest(unittest.TestCase):
         st, r = self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": 10 ** 4}, tA)
         self.assertEqual(st, 409)
         self.assertIn("недавно продал", r["error"])
-        # ставка — не дороже 3 опорных
-        mk = next(x for x in self.req("GET", "/api/gifts", token=tB)[1]["market"] if x["id"] == g["id"])
-        self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": mk["max"] + 1}, tB)[0], 400)
-        self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": mk["max"]}, tB)[0], 200)
+        for invalid in (0, -4, 1.5, True, 2**63):
+            self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": invalid}, tB)[0], 400)
+        status, err = self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": 50_001}, tB)
+        self.assertEqual(status, 400)
+        self.assertIn("Не хватает монет", err["error"])
+        self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": g["id"], "amount": 2000}, tB)[0], 200)
 
     def test_auction_leader_applies_held_balance_at_checkout(self):
         db = server.APP.db
@@ -4938,15 +4944,16 @@ class ServerTest(unittest.TestCase):
         sa, sb = [self.req("GET", "/api/me", token=t)[1]["sid"] for t in (seller, buyer)]
         self.assertEqual(self.admin("POST", "/api/admin/gifts/give", {"student_id": sa, "gift": "cake"})[0], 200)
         gift = self.req("GET", "/api/gifts", token=seller)[1]["mine"][0]
-        gid, start = gift["id"], gift["mk_start"]
-        price = min(start + 50, gift["mk_max"])
+        gid, bid = gift["id"], 25_001
+        price = 50_001
         total = price + server.buy_fee(price)
         db.x("INSERT INTO coins(student_id,ts,delta,reason) VALUES(?,?,?,'grant')", (sb, time.time(), total))
         self.assertEqual(self.req("POST", "/api/gifts/list", {"id": gid, "buy_now": price}, seller)[0], 200)
-        self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": gid, "amount": start}, buyer)[0], 200)
+        self.assertEqual(self.req("POST", "/api/gifts/bid", {"id": gid, "amount": bid}, buyer)[0], 200)
         wallet = self.req("GET", "/api/gifts", token=buyer)[1]
         lot = next(m for m in wallet["market"] if m["id"] == gid)
-        self.assertEqual((lot["reserved"], wallet["coins"]), (start + server.buy_fee(start), total - start - server.buy_fee(start)))
+        held = bid + server.buy_fee(bid)
+        self.assertEqual((lot["reserved"], wallet["coins"]), (held, total - held))
         self.assertEqual(self.req("POST", "/api/gifts/mbuy", {"id": gid, "price": price + 1}, buyer)[0], 409)
         status, bought = self.req("POST", "/api/gifts/mbuy", {"id": gid, "price": price}, buyer)
         self.assertEqual((status, bought["price"], bought["game"]["coins"]), (200, price, 0))
@@ -4973,6 +4980,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(server.market_fee_amt(150, 0.1, 100), 15)
         self.assertEqual(server.market_fee_amt(250, 0.1, 100), 15 + 30)
         self.assertEqual((server.buy_fee(200), server.buy_fee(201)), (5, 6))
+        big_price = 9_000_000_000_000_001
+        self.assertEqual(server.buy_fee(big_price), (big_price + 39) // 40)
+        self.assertEqual(server.market_fee_amt(big_price, 0.025, 100), 4 + ((big_price - 150) * 3 + 9) // 10)
 
         # Используем цены исполненных сделок, в том числе старых выкупов без конкурентов.
         token = self.login("Оценкин Ученик")
@@ -5074,7 +5084,7 @@ class ServerTest(unittest.TestCase):
         box = next(g for g in G["mine"] if g["box"])
         cake = next(g for g in G["mine"] if g["gift"] == "cake" and not g["box"])
         self.assertEqual((box["fee"], cake["fee"], G["market_fee"], G["buy_fee"]), (0.025, 0.025, 0.025, 0.025))
-        p1 = min(box["mk_start"] + 7, box["mk_max"])
+        p1 = box["mk_start"] + 7
         st, r = self.req("POST", "/api/gifts/list", {"id": box["id"], "price": p1}, tokA)
         sf = server.market_fee_amt(p1, server.MARKET_FEE_SELL, box["mk_ref"])
         self.assertEqual((st, r["get"]), (200, p1 - sf))

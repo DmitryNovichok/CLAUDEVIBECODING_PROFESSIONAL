@@ -74,10 +74,38 @@ test('a pupil sees the settled gift price and uses the existing bid toward the b
   const gift = (await (await context.request.get(origin + '/api/gifts')).json()).mine.find(g => g.id === market.guitar);
   const opening = page.getByRole('spinbutton', {name:'Стартовая ставка, ₿'});
   await expect(opening).toHaveValue(String(gift.mk_suggest));
-  await opening.fill(String(gift.mk_start + 1));
+  await opening.fill('1');
+  const buyNow = page.locator('#mkPrice');
+  await page.locator('#mkBnOn').check();
+  await buyNow.fill('1');
+  expect(await buyNow.evaluate(el => el.checkValidity())).toBe(true);
+  await opening.fill('50001');
+  await expect(buyNow).toHaveValue('50001');
   await page.getByRole('button', {name:'Выставить', exact:true}).click();
-  await expect.poll(async () => (await (await context.request.get(origin + '/api/gifts')).json()).market.find(lot => lot.id === market.guitar)?.start)
-    .toBe(gift.mk_start + 1);
+  await expect.poll(async () => {
+    const lot = (await (await context.request.get(origin + '/api/gifts')).json()).market.find(lot => lot.id === market.guitar);
+    return lot && [lot.start, lot.buy_now];
+  }).toEqual([50001, 50001]);
+});
+
+test('a custom bid above the buyout only charges the agreed price and fee', async ({page, context}) => {
+  const shop = await startFixture({market:true});
+  try {
+    await seedBrowser(context, shop);
+    await page.goto(shop.origin + '/');
+    await page.locator('[data-hub-go="coins"]').click();
+    await page.locator('.bx-tabs [data-bx-tab="market"]').click();
+    await page.locator('[data-bx-mk="' + shop.market.lot + '"]').click();
+    await page.locator('#bidAmt').fill('50001');
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', {name:'Поставить', exact:true}).click();
+    await expect(page.locator('[data-bx-mine="' + shop.market.lot + '"]')).toBeVisible();
+    const wallet = await (await context.request.get(shop.origin + '/api/gifts')).json();
+    expect(wallet.mine.find(g => g.id === shop.market.lot).paid).toBe(shop.market.price);
+    expect(wallet.coins).toBe(0);
+  } finally {
+    await shop.stop();
+  }
 });
 
 test('a shop receipt survives a missing acknowledgement and a page reload', async ({page, context}) => {

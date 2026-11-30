@@ -20,7 +20,7 @@ def legacy_price(row, unique, econ, demand, ratios, burns):
         ref += max(fee, math.floor(fee * server.SELL_UNIQ[unique["rar"]["k"]]))
     ratio = ratios.get(server.market_key(gid, unique), ratios.get("*" + server.market_tier(gid, unique), 1))
     burn = burns.get((gid, bool(unique)), 0)
-    estimate = min(server.MARKET_CAP * ref, max(1, round(ref * ratio * (1 + 0.2 * burn))))
+    estimate = min(server.VAL_MAX_MULT * ref, max(1, round(ref * ratio * (1 + 0.2 * burn))))
     return estimate, max(ref, estimate)
 
 
