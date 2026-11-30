@@ -8510,17 +8510,21 @@
   const btcWord = n => plural(n, 'монета', 'монеты', 'монет');
   const gfFrom = g => (g.market ? 'с рынка · ' + g.market : g.from === 'учитель' ? 'от учителя' : g.from === 'труд' ? 'за труд'
     : g.from === 'сам себе' ? 'купил себе' : g.from ? 'от ' + g.from : '') + (g.box ? ' · выпал в 🎲' : '');
-  // комиссия рынка — в банк; у выпавшего в «🎲» (g.fee) при первой продаже — 50 %
   const feeRate = g => (g && g.fee != null ? g.fee : GF.market_fee);
+  // Считаем целыми монетами даже для крупных ставок. Доли комиссии заданы в базисных пунктах.
+  const roundedFee = (price, rate) => {
+    const points = Math.round(rate * 10000);
+    return Math.floor(price / 10000) * points + Math.ceil((price % 10000) * points / 10000);
+  };
   // с части цены выше over_k опорных — комиссия побольше (переплата между своими невыгодна); ученику — только итог
   const fee = (p, g) => {
     const over = g && g.mk_ref ? Math.max(0, p - Math.floor(GF.over_k * g.mk_ref)) : 0;
-    return Math.ceil((p - over) * feeRate(g)) + Math.ceil(over * Math.max(feeRate(g), GF.over_fee || 0));
+    return roundedFee(p - over, feeRate(g)) + roundedFee(over, Math.max(feeRate(g), GF.over_fee || 0));
   };
-  const mkGetTxt = (p, g) => `купят сразу — получишь ${p - fee(p, g)} ₿`;
+  const mkGetTxt = (p, g, instant) => `${instant ? 'При выкупе' : 'При продаже по стартовой ставке'} получишь ${num(p - fee(p, g))} ₿ после комиссии`;
   /** Сбор с покупателя — сверху ставки (ученику показываем только итог «спишется ₿ N»). */
-  const bfee = p => Math.ceil(p * (GF.buy_fee || 0));
-  const withFee = p => p + bfee(p);
+  const bfee = p => roundedFee(p, GF.buy_fee || 0);
+  const withFee = p => BigInt(p) + BigInt(bfee(p));
   const markLabels = {single:'Оценка с учётом одной сделки', catalog:'Расчётная оценка', preliminary:'Предварительная оценка', sales:'Оценка по продажам', last_quote:'Последняя подтверждённая оценка'};
   const tierNames = {rare:'Редкий', epic:'Эпический', legend:'Легендарный', myth:'Мифический'};
   const mkPriceTxt = (p, source) => `${markLabels[source] || 'Оценка'} ≈ ${num(p)} ₿`;
@@ -8590,7 +8594,7 @@
   let gfFind = '';                        // поиск одноклассника в шторке «Купить» (список длинный — выпадающий не листается)
   const PH = {};                          // графики цены подарков: gift → { pts, at } (с сервера, на 5 минут)
   let marketHistory = new Map();
-  const num = v => Number(v || 0).toLocaleString('ru-RU');
+  const num = v => (typeof v === 'bigint' ? v : Number(v || 0)).toLocaleString('ru-RU');
   const gfTile = (g, s = 52, extra = '') => `<span class="bx-t s${s}">${g.uniq ? uniqTile(g, extra) : g.img
     ? `<span class="ug plain img r-${g.rar.k} ${extra}"><span class="ug-ic">${giftImg(g.img)}</span></span>`
     : `<span class="ug plain r-${g.rar.k} ${extra}"><span class="ug-ic">${g.i}</span></span>`}</span>`;
@@ -8822,23 +8826,25 @@
     if (S.k === 'mk') {
       const x = G.market.find(m => m.id === S.id);
       if (!x) return '';
-      const buyDue = x.buy_now ? withFee(x.buy_now) - (x.reserved || 0) : 0;
-      const short = G.coins < withFee(x.next), bnShort = buyDue > G.coins, top = x.next > x.max;
+      const balance = BigInt(G.coins);
+      const buyDue = x.buy_now ? withFee(x.buy_now) - BigInt(x.reserved || 0) : 0;
+      const short = balance < withFee(x.next), bnShort = buyDue > balance;
+      const fixed = x.buy_now === x.next;
       const acts = x.mine ? (x.bids ? `<button type="button" class="bx-btn" disabled><span>🔨</span>Идут торги<small>снять уже нельзя</small></button>`
           : `<button type="button" class="bx-btn" data-bx-unlist="${x.id}"><span>↩</span>Снять с торгов<small>ставок нет</small></button>`)
         : x.lead ? `<button type="button" class="bx-btn pri" disabled><span>👑</span>Твоя ставка выше всех<small>₿ ${num(x.bid)}</small></button>`
         : x.back ? `<button type="button" class="bx-btn org" disabled><span>🔨</span>Ставка<small>ты недавно продал его — выкупить через ${G.buyback_days} дн.</small></button>`
-        : top ? `<button type="button" class="bx-btn org" disabled><span>🔨</span>Перебить нельзя<small>ставка уже у потолка ₿ ${num(x.max)}</small></button>`
-        : `<button type="button" class="bx-btn org" data-bx-bid="${x.id}"${G.teacher || short ? ' disabled' : ''}><span>🔨</span>${x.bids ? 'Перебить' : 'Сделать ставку'}<small>${short ? `не хватает ₿ ${num(withFee(x.next) - G.coins)}` : `₿ ${num(x.next)} · спишется ₿ ${num(withFee(x.next))}`}</small></button>`;
-      const bn = !x.mine && !x.back && x.buy_now ? `<button type="button" class="bx-btn pri" data-bx-mbuy="${x.id}"${G.teacher || bnShort ? ' disabled' : ''}><span>⚡</span>Купить сразу<small>${bnShort ? `не хватает ₿ ${num(buyDue - G.coins)}` : x.reserved ? `доплатить ₿ ${num(buyDue)}` : `₿ ${num(x.buy_now)} · спишется ₿ ${num(buyDue)}`}</small></button>` : '';
+        : fixed ? ''
+        : `<button type="button" class="bx-btn org" data-bx-bid="${x.id}"${G.teacher || short ? ' disabled' : ''}><span>🔨</span>${x.bids ? 'Перебить' : 'Сделать ставку'}<small>${short ? `не хватает ₿ ${num(withFee(x.next) - balance)}` : `₿ ${num(x.next)} · спишется ₿ ${num(withFee(x.next))}`}</small></button>`;
+      const bn = !x.mine && !x.back && x.buy_now ? `<button type="button" class="bx-btn pri" data-bx-mbuy="${x.id}"${G.teacher || bnShort ? ' disabled' : ''}><span>⚡</span>Купить сразу<small>${bnShort ? `не хватает ₿ ${num(buyDue - balance)}` : x.reserved ? `доплатить ₿ ${num(buyDue)}` : `₿ ${num(x.buy_now)} · спишется ₿ ${num(buyDue)}`}</small></button>` : '';
       return `<div class="bx-sh">${gfTile(x, 76)}<div><b class="nm">${gfName(x)}</b>${rarHtml(x)}<small>${x.mine ? 'твой лот' : 'продаёт ' + esc(x.seller)} · до конца торгов ⏳ ${aucSpan(x.until)}</small>
           <small>${mkPriceTxt(x.typ, x.mk_source)} · по ценам магазина ${num(x.shop)} ₿</small>${supTxt(x.gift)}</div></div>
         <div class="bx-sum"><span>старт <b>₿ ${num(x.start)}</b></span><span>${x.bids ? `ставка <b>₿ ${num(x.bid)}</b> · ${x.bids} ${plural(x.bids, 'ставка', 'ставки', 'ставок')}` : 'ставок пока нет'}</span>${x.buy_now ? `<span>купить сразу <b>₿ ${num(x.buy_now)}</b></span>` : ''}</div>
         ${marketPriceBox(x)}
-        <div class="bx-acts${bn ? '' : ' one'}">${acts}${bn}</div>
-        ${x.mine || x.lead || x.back || top || G.teacher ? '' : `<div class="bx-mkrow"><label>своя ставка ₿ <input class="inp" id="bidAmt" type="number" min="${x.next}" max="${x.max}" value="${x.next}"></label>
+        <div class="bx-acts${bn && acts ? '' : ' one'}">${acts}${bn}</div>
+        ${x.mine || x.lead || x.back || fixed || G.teacher ? '' : `<div class="bx-mkrow"><label>своя ставка ₿ <input class="inp" id="bidAmt" type="number" min="${x.next}" max="${Number.MAX_SAFE_INTEGER}" step="1" value="${x.next}" required></label>
           <button type="button" class="btn" data-bx-bid="${x.id}" data-own="1">Поставить</button></div>`}
-        <small class="bx-mkhint">${x.mine ? '' : 'ставка и небольшой сбор замораживаются — перебьют, всё вернётся · '}каждая ставка — хотя бы на ${Math.round(G.auc_step * 100)}% выше, не больше ₿ ${num(x.max)} · ставка в последние ${Math.round(G.auc_snipe / 60)} минут продлевает торги</small>`;
+        ${fixed ? '' : `<small class="bx-mkhint">${x.mine ? '' : 'Ставка и сбор замораживаются до конца торгов. Если ставку перебьют, монеты вернутся. '}Для следующей ставки достаточно прибавить 1 ₿. Ставка в последние ${Math.round(G.auc_snipe / 60)} минут продлевает торги.</small>`}`;
     }
     const g = G.mine.find(x => x.id === S.id);
     if (!g) return '';
@@ -8853,7 +8859,7 @@
       : !listed ? `<button type="button" class="bx-btn org${gfMkOpen ? ' on' : ''}" data-bx-mkopen><span>🔨</span>На аукцион<small>старт ₿ ${num(g.mk_suggest)}</small></button>`
       : g.mk_bids ? `<button type="button" class="bx-btn org" disabled><span>🔨</span>Идут торги<small>ставка ₿ ${num(g.mk_bid)}</small></button>`
       : `<button type="button" class="bx-btn org" data-bx-unlist="${g.id}"><span>↩</span>Снять с торгов<small>ставок нет</small></button>`;
-    const suggest = Math.min(g.mk_max, Math.max(g.mk_suggest + 1, g.guide));
+    const suggest = Math.max(g.mk_suggest, g.guide);
     const props = u ? `<div class="bx-props">${u.props.map(p => `<span><small>${p.k}</small>${esc(p.t)}</span>`).join('')}</div>`
       : g.hw && g.up != null ? `<div class="bx-hwup"><small>✨ Улучши — наденет случайный наряд:</small>${hwSkins(g.gift)}</div>` : '';
     return `<div class="bx-sh">${gfTile(g, 76, gfFresh === g.id ? 'reveal' : '')}<div><b class="nm">${gfName(g)}</b>${rarHtml(g)}
@@ -8871,11 +8877,11 @@
       ${!listed && !g.market_payout_at && g.sell < Math.floor(g.mk_typ * 0.9) ? '<small class="bx-mkhint">В выплату сайта входят обеспеченные вложения и доступная доля комиссий рынка. Продать другому ученику можно на аукционе.</small>' : ''}
       <div class="bx-acts">${up}${sell}${mk}</div>
       ${g.market_payout_at && !listed ? `<small class="bx-mkhint">Сейчас выкуп ограничен стоимостью приобретения. С ${new Date(g.market_payout_at * 1000).toLocaleString('ru-RU', {day:'numeric', month:'long', hour:'2-digit', minute:'2-digit'})} станет доступна доплата за рост цены в пределах комиссий рынка.</small>` : ''}
-      ${gfMkOpen && !listed ? `<div class="bx-mkrow"><label>Стартовая ставка, ₿ <input class="inp" id="mkStart" type="number" min="${g.mk_start}" max="${g.mk_max}" value="${g.mk_suggest}" required></label>
-        <label><input type="checkbox" id="mkBnOn"> купить сразу за ₿ <input class="inp" id="mkPrice" type="number" min="${g.mk_suggest + 1}" max="${g.mk_max}" value="${suggest}" required disabled></label>
+      ${gfMkOpen && !listed ? `<div class="bx-mkrow"><label>Стартовая ставка, ₿ <input class="inp" id="mkStart" type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" value="${g.mk_suggest}" required></label>
+        <label><input type="checkbox" id="mkBnOn"> купить сразу за ₿ <input class="inp" id="mkPrice" type="number" min="${g.mk_suggest}" max="${Number.MAX_SAFE_INTEGER}" step="1" value="${suggest}" required disabled></label>
         <label>торги <select class="inp" id="mkHours">${(GF.auc_hours_set || [GF.auc_hours]).map(h => `<option value="${h}"${h === GF.auc_hours ? ' selected' : ''}>${h} ч</option>`).join('')}</select></label>
-        <button type="button" class="btn primary" data-bx-list="${g.id}">Выставить</button><span class="fm-muted" id="mkGet"></span></div>
-        <small class="bx-mkhint">Ориентир на рынке · ${num(g.guide)} ₿. Старт можно изменить от ${num(g.mk_start)} до ${num(g.mk_max)} ₿. Если ставок не будет, подарок вернётся к тебе.</small>` : ''}`;
+        <button type="button" class="btn primary" data-bx-list="${g.id}">Выставить</button><span class="fm-muted" id="mkGet">${mkGetTxt(g.mk_suggest, g, false)}</span></div>
+        <small class="bx-mkhint">Рыночный ориентир · ${num(g.guide)} ₿. Старт можно задать от 1 ₿. Для продажи по фиксированной цене укажи ту же сумму в поле «Купить сразу».</small>` : ''}`;
   }
   /** «Кому»: себе или одноклассник, найденный поиском по имени. */
   function whoHtml(G) {
@@ -9023,10 +9029,10 @@
         ${(G.hw || []).filter(x => x.gift.startsWith('vi_')).map(x => `<li>${x.ev_i} «${esc(x.t)}» — лимитка за ₿ ${num(x.price)}, всего ${num(x.cap)} штук на весь сайт, в магазине 7 дней (${hwUntil(x)}), потом — только на рынке. Не улучшается и не выпадает в «🎲».</li>`).join('')}
         ${(G.hw || []).filter(x => x.gift.startsWith('hw_')).length ? `<li>🎃 Хеллоуин: лимитки «Тыква» и «Маска клоуна» — по ₿ ${num(G.hw.find(x => x.gift.startsWith('hw_')).price)}, тираж ограничен, в магазине до ${G.hw.find(x => x.gift.startsWith('hw_')).until.slice(8, 10)}.${G.hw.find(x => x.gift.startsWith('hw_')).until.slice(5, 7)} включительно. Улучшение за ₿ ${num(G.hw.find(x => x.gift.startsWith('hw_')).up)} — случайный наряд: чем реже наряд, тем дороже подарок. Потом — только на рынке.</li>` : ''}
         <li>💰 Сайт выплачивает 90% обеспеченной суммы при быстрой продаже. Через 48 часов доплату за рост цены обеспечивают комиссии со сделок этого вида и свободные монеты в банке. Для доплаты нужны свежие независимые продажи. Сумма к получению указана на кнопке.</li>
-        <li>🔨 Или выставь его на аукцион одноклассникам: предложенный старт — 90% общего ориентира с учётом пределов торгов. Свою стартовую ставку можно изменить. Торги — 1, 6 или 24 ч, каждая ставка — хотя бы на ${Math.round(G.auc_step * 100)}% выше. Ставка (и небольшой сбор с покупателя) замораживается, перебьют — всё вернётся. С продавца при сделке — тоже небольшой сбор. Ставка в последние ${Math.round(G.auc_snipe / 60)} минут продлевает торги. Подарок уйдёт тому, чья ставка выше.</li>
+        <li>🔨 На аукционе ты сам назначаешь старт от 1 ₿ и можешь указать цену «Купить сразу». Для продажи по фиксированной цене укажи одну и ту же сумму в обоих полях. Торги длятся 1, 6 или 24 часа. Предыдущую ставку можно перебить на 1 ₿ или больше. Если тебя перебьют, ставка вернётся вместе со сбором. Ставка в последние ${Math.round(G.auc_snipe / 60)} минут продлевает торги.</li>
         <li>Цена в магазине зависит от остатка тиража и не опускается ниже подтверждённой оценки. До подтверждённых продаж оценка коллекции учитывает номинал и вложения в конкретный экземпляр. Одна независимая сделка сдвигает ориентир вида максимум на 3%, две сделки четырёх участников — на 10%. Для подтверждённой котировки нужны три разных экземпляра одной редкости и шесть разных участников за 30 дней. Ориентир — медиана цен, новые сделки меняют оценку максимум на 25% за день с округлением до монеты. Учитываются продажи от тех, кто за месяц продал больше экземпляров, чем купил, тем, кто увеличил коллекцию.</li>
         <li>За выкуп сайтом ориентир вида снижается на 1% за каждого отдельного продавца за семь дней, всего до 5%. Когда торгуют хотя бы тремя видами подарков шесть разных участников, общий индекс может сдвинуть оценку видов без своих торгов в пределах 3%. В истории продаж точки показывают медиану за день. Сравнение двух недель появляется, когда в каждой есть хотя бы две независимые продажи. В коллекции и Forbes указана рыночная оценка после комиссии продавца.</li>
-        <li>⏳ Купленный на рынке подарок можно снова выставить через ${G.relist_h} ч, а свой проданный — выкупить через ${G.buyback_days} дней. Ставка — не дороже трёх рыночных цен подарка.</li>
+        <li>⏳ Купленный на рынке подарок можно снова выставить через ${G.relist_h} ч, а свой проданный — выкупить через ${G.buyback_days} дней.</li>
         <li>🏷 Цены и заработок меняются раз в сутки сами — по тому, сколько монет и подарков у всех. Копить очень много невыгодно.</li>
         <li>📦 У каждого подарка свой тираж на весь сайт: замков — 20, драконов — 30, печенек — 2000. Чем меньше осталось в магазине, тем дороже. Проданные сразу и улучшенные в тираж не возвращаются — оставшиеся становятся реже и дороже, в магазине. Распродан — купить можно только на рынке. У одного ученика — не больше 10% тиража одного вида.</li>
       </ul>
@@ -9110,7 +9116,7 @@
   async function listGift(id) {
     const start = $('#mkStart'), price = $('#mkPrice');
     if (!start || !price || !start.reportValidity() || !price.reportValidity()) return;
-    const bn = price.disabled ? 0 : price.valueAsNumber;
+    const bn = price.disabled ? null : price.valueAsNumber;
     try {
       const r = await api('gifts/list', { id, start:start.valueAsNumber, buy_now:bn, hours: +(($('#mkHours') || {}).value || 0) || undefined });
       toast(`🔨 Торги начались: старт ₿ ${r.start}, ${r.hours} ч${r.buy_now ? ` · купить сразу ₿ ${r.buy_now}` : ''}`, 4500);
@@ -9125,7 +9131,7 @@
   async function marketBuy(id) {
     const x = GF.market.find(m => m.id === id);
     if (!x) return;
-    const total = withFee(x.buy_now), due = total - (x.reserved || 0);
+    const total = withFee(x.buy_now), due = total - BigInt(x.reserved || 0);
     const payment = x.reserved ? `С учётом замороженных ${num(x.reserved)} ₿ доплата ${num(due)} ₿.` : `Спишется ${num(total)} ₿ со сбором.`;
     if (!confirm(`Купить ${x.i} ${x.t}${x.uniq ? ' #' + x.uniq.n : ''} сразу за ${num(x.buy_now)} ₿? ${payment}`)) return;
     try {
@@ -9139,8 +9145,10 @@
   async function placeBid(id, own) {
     const x = GF.market.find(m => m.id === id);
     if (!x) return;
-    const amount = own ? Math.round(+($('#bidAmt') || {}).value || 0) : x.next;
-    if (amount < x.next || amount > x.max) { toast(`Ставка — от ${x.next} до ${x.max} ₿`); return; }
+    const input = $('#bidAmt');
+    if (own && (!input || !input.reportValidity())) return;
+    const amount = own ? input.valueAsNumber : x.next;
+    if (x.buy_now && amount >= x.buy_now) return marketBuy(id);
     if (withFee(amount) > GF.coins) { toast(`Не хватает монет: нужно ${withFee(amount)} ₿ (со сбором), у тебя ${GF.coins} ₿`); return; }
     try {
       const r = await api('gifts/bid', { id, amount });
@@ -9383,12 +9391,11 @@
     const g = GF.mine.find(x => x.id === (gfSheet || {}).id);
     if (!start || !inp || !toggle || !g) return;
     const opening = start.valueAsNumber;
-    toggle.disabled = opening >= g.mk_max;
-    if (toggle.disabled) toggle.checked = false;
     inp.disabled = !toggle.checked;
-    inp.min = String((Number.isFinite(opening) ? opening : g.mk_start) + 1);
-    if (e.target === start && inp.valueAsNumber <= opening) inp.value = String(Math.min(g.mk_max, opening + 1));
-    if (el) el.textContent = inp.disabled ? '' : inp.validity.valid ? mkGetTxt(inp.valueAsNumber, g) : `от ${inp.min} до ${g.mk_max} ₿`;
+    inp.min = String(start.validity.valid ? opening : 1);
+    if (e.target === start && start.validity.valid && inp.valueAsNumber < opening) inp.value = start.value;
+    const active = inp.disabled ? start : inp;
+    if (el) el.textContent = active.validity.valid ? mkGetTxt(active.valueAsNumber, g, toggle.checked) : `Укажи целую цену от ${num(active.min)} ₿`;
   });
   // ═══════ src/app/12d-stories.js
   // ------------------------------------------------------------ истории (как в Instagram/Telegram): что нового на сайте —

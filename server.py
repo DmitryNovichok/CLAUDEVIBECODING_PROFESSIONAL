@@ -4619,7 +4619,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     out["gift"] = gift_rows(db, s["id"], "AND g.id = %d" % r["id"], 1, (e, uniq_issued(db), gift_demand(db)))[0]
                 return self.send_json(out)
             if path in ("/api/gifts/list", "/api/gifts/unlist"):
-                # выставить свой подарок на аукцион (старт — продажа сразу, по желанию — «купить сразу») и снять, пока нет ставок
+                # Продавец выбирает старт и, по желанию, цену «купить сразу». Изменения возможны до первой ставки.
                 r = db.q("""SELECT id, gift, listed, kind, market_from, ts, market_ts, uniq, up_base, paid, bid_sid, redeem_basis, upgrade_paid FROM gifts
                             WHERE id=? AND student_id=? AND sold IS NULL""", (to_int(data.get("id")), s["id"]), one=True)
                 if not r or r["gift"] not in GIFT_BY:
@@ -4630,18 +4630,27 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     db.x("UPDATE gifts SET listed=NULL, listed_ts=NULL, auc_end=NULL, buy_now=NULL WHERE id=?", (r["id"],))
                     return self.send_json({"ok": True})
                 u, dem, mv = uniq_pub(r["uniq"]) if r["uniq"] else None, gift_demand(db), market_vals(db)
-                minimum = max(1, gift_sell_price(r["gift"], u, e, None, dem, r["paid"], r["up_base"], mv,
-                                                 r["ts"], r["market_ts"], r["redeem_basis"], r["upgrade_paid"]))
-                cap = max(minimum + 1, market_cap(r["gift"], u, e, dem, r["up_base"], mv))
-                start = r["listed"] if r["listed"] is not None else minimum
+                # Старые клиенты отправляли price для выкупа и 0 при отключённом выкупе.
+                raw_buy = data.get("buy_now", data.get("price"))
+                bn = None
+                if raw_buy not in (None, "", 0, "0") or isinstance(raw_buy, bool):
+                    bn = auction_price(raw_buy)
+                    if bn is None:
+                        return self.err(400, "Для выкупа укажи положительную целую цену в ₿")
                 if "start" in data:
-                    start = to_int(data["start"])
-                    if not minimum <= start <= cap:
-                        return self.err(400, f"Стартовая ставка — от {minimum} до {cap} ₿")
+                    start = auction_price(data["start"])
+                    if start is None:
+                        return self.err(400, "Для старта укажи положительную целую цену в ₿")
+                elif r["listed"] is not None:
+                    start = r["listed"]
+                else:
+                    start = max(1, gift_sell_price(r["gift"], u, e, None, dem, r["paid"], r["up_base"], mv,
+                                                   r["ts"], r["market_ts"], r["redeem_basis"], r["upgrade_paid"]))
+                    if bn is not None:
+                        start = min(start, bn)
                 hours = to_int(data.get("hours")) if to_int(data.get("hours")) in AUC_HOURS_SET else AUC_HOURS
-                bn = to_int(data.get("buy_now") or data.get("price")) or None     # price — прежнее имя (цена лота)
-                if bn is not None and not start < bn <= cap:
-                    return self.err(400, f"«Купить сразу» — от {start + 1} до {cap} ₿ (или без неё)")
+                if bn is not None and bn < start:
+                    return self.err(400, f"Цена «Купить сразу» должна быть не ниже старта ({start} ₿)")
                 if r["listed"] is None and r["market_from"] and (r["market_ts"] or 0) > time.time() - RELIST_H * 3600:
                     return self.err(409, f"Купленный на рынке подарок можно выставить снова через "
                                          f"{wait_txt(r['market_ts'] + RELIST_H * 3600 - time.time())}")
@@ -4675,21 +4684,17 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                         if not r["buy_now"] or (r["bid_amt"] or 0) >= r["buy_now"]:
                             return self.err(409, "Купить сразу уже нельзя — ставки выше, участвуй в торгах")
                         amount = int(r["buy_now"])
-                        cap = market_cap(r["gift"], uniq_pub(r["uniq"]) if r["uniq"] else None, e, gift_demand(db), r["up_base"], market_vals(db))
-                        if amount > cap:
-                            return self.err(409, "Цена выкупа превысила действующий предел торгов")
-                        if to_int(data.get("price")) and to_int(data.get("price")) != amount:
+                        if "price" in data and auction_price(data["price"]) != amount:
                             return self.err(409, f"Продавец поменял цену: теперь {amount} ₿")
                     else:
                         if r["bid_sid"] == s["id"]:
                             return self.err(409, "Твоя ставка и так выше всех")
-                        amount, need = to_int(data.get("amount")), auc_next(r)
-                        if not amount or amount < need:
+                        amount = auction_price(data.get("amount"))
+                        if amount is None:
+                            return self.err(400, "Для ставки укажи положительное целое число ₿")
+                        need = auc_next(r)
+                        if amount < need:
                             return self.err(409, f"Ставку уже перебили: теперь — от {need} ₿")
-                        cap = market_cap(r["gift"], uniq_pub(r["uniq"]) if r["uniq"] else None, e, gift_demand(db), r["up_base"], market_vals(db))
-                        if amount > cap:
-                            return self.err(400, f"Ставка — не больше {cap} ₿: дороже этот подарок не продают" if need <= cap
-                                            else "Ставки дошли до самой высокой цены этого подарка — перебить уже нельзя")
                         if r["buy_now"] and (r["bid_amt"] or 0) < r["buy_now"] <= amount:
                             amount = int(r["buy_now"])              # не дороже «купить сразу»: это покупка
                     om = gift_supply(db)[r["gift"]]["own_max"]
@@ -4740,8 +4745,8 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 "mine": mine[:200], "value": gift_value(mine, e, dem),
                 "supply": {k: {f: x[f] for f in ("cap", "left", "alive", "burned", "up", "live", "own_max")} for k, x in sup_all.items()},
                 "market": market_rows(db, [s["id"]] + [m["id"] for m in mates], s["id"], e, issued, dem),
-                "market_fee": MARKET_FEE_SELL, "buy_fee": MARKET_FEE_BUY, "auc_hours_set": AUC_HOURS_SET, "market_min": MARKET_MIN, "market_max": MARKET_MAX, "market_max_listed": MARKET_MAX_LISTED,
-                "auc_hours": AUC_HOURS, "auc_step": AUC_STEP, "auc_snipe": AUC_SNIPE, "over_k": OVER_K, "over_fee": OVER_FEE, "relist_h": RELIST_H, "buyback_days": BUYBACK_DAYS, "promo": promo_now(db),
+                "market_fee": MARKET_FEE_SELL, "buy_fee": MARKET_FEE_BUY, "auc_hours_set": AUC_HOURS_SET, "market_min": 1, "market_max": JS_SAFE_INTEGER, "market_max_listed": MARKET_MAX_LISTED,
+                "auc_hours": AUC_HOURS, "auc_step": 0, "auc_snipe": AUC_SNIPE, "over_k": OVER_K, "over_fee": OVER_FEE, "relist_h": RELIST_H, "buyback_days": BUYBACK_DAYS, "promo": promo_now(db),
                 "mates": sorted(({"sid": m["id"], "name": short_name(m["name"])} for m in mates), key=lambda x: x["name"]),
                 "bought_today": db.q("SELECT COUNT(*) c FROM gifts WHERE from_sid=? AND ts>?", (s["id"], time.time() - 86400), one=True)["c"],
                 "per_day": GIFTS_PER_DAY, "show": GIFTS_SHOW})
@@ -7964,19 +7969,13 @@ SELL_UNIQ = {"rare": 0.45, "epic": 0.9, "legend": 2.2, "myth": 6.0}
 MARKET_FEE = 0.10
 MARKET_FEE_SELL = 0.025
 MARKET_FEE_BUY = 0.025
-# Рынок — аукцион: стартовая цена лота — сколько дадут, если продать сразу; торги идут AUC_HOURS часов, каждая ставка —
-# хотя бы на AUC_STEP выше прошлой, ₿ за ставку замораживаются (строка coins 'bid'), перебитому возвращаются ('bidback').
-# Ставка за AUC_SNIPE секунд до конца продлевает торги на AUC_SNIPE. Итог: подарок — тому, чья ставка выше, продавцу —
-# ставка минус комиссия (в банк рынка); без ставок лот снимается. Продавец может назначить «купить сразу» — не дороже
-# MARKET_CAP рыночных цен подарка. Продавец выбирает длительность торгов — AUC_HOURS_SET (по умолчанию AUC_HOURS).
-MARKET_CAP = 3
+# Продавец выбирает старт, цену выкупа и длительность торгов. Перебитую ставку возвращаем вместе со сбором.
+JS_SAFE_INTEGER = (1 << 53) - 1  # Граница точного обмена целыми числами с браузером.
 MARKET_TYP_DAYS = 30
 AUC_HOURS = 24
 AUC_HOURS_SET = (1, 6, 24)
-AUC_STEP = 0.05
 AUC_SNIPE = 300
-# Против накрутки: ставка — не дороже MARKET_CAP рыночных цен (иначе через рынок переводят монеты); купленный на рынке —
-# снова на торги через RELIST_H часов; свой проданный подарок выкупить — через BUYBACK_DAYS дней; с части цены выше
+# Купленный на рынке подарок можно выставить снова через RELIST_H часов, а выкупить свой — через BUYBACK_DAYS дней. С части цены выше
 # OVER_K рыночных цен — комиссия продавца не меньше OVER_FEE (переплата «своему» невыгодна).
 RELIST_H = 48
 BUYBACK_DAYS = 7
@@ -7988,6 +7987,8 @@ QUOTE_MIN_SALES = 3
 LEGACY_APPRAISAL_DAYS = 14
 VAL_STEP = 0.25
 VAL_MIN = 0.3
+VAL_MAX_MULT = 3
+VAL_CAP_MIN, VAL_CAP_MAX = 5, 20_000
 _MKT_TYP = {"day": None, "v": None, "db": None}
 _COVER_CACHE = {"db": None, "unit": {}}
 # «🎲 Случайный подарок» — комиссия покупки в банк рынка (bank.reason = 'box'). Комиссия с покупки, лимитки и улучшения — в банк рынка: четверть комиссии рынка, не больше OP_FEE_MAX (при комиссии
@@ -7996,7 +7997,6 @@ _COVER_CACHE = {"db": None, "unit": {}}
 OP_FEE_MAX = 0.05
 ECON_DAYS = 30                         # графики экономики — за столько дней
 HIST_DAYS = 26 * 7                     # графики рынка «по неделям» — за 26 недель
-MARKET_MIN, MARKET_MAX = 5, 20000
 MARKET_MAX_LISTED = 25                 # своих подарков на рынке сразу
 
 # Редкость обычного подарка — по живому тиражу вида (SUPPLY_TIERS, см. gift_supply); уникального — шанс его сочетания:
@@ -8608,18 +8608,29 @@ def market_fee(e, g):
     return MARKET_FEE_SELL
 
 
+def rounded_market_fee(price, rate):
+    basis_points = round(rate * 10_000)
+    return (price * basis_points + 9_999) // 10_000
+
+
 def buy_fee(price):
     """Сбор с покупателя сверху цены (вверх до целого): замораживается со ставкой, при сделке — в банк рынка."""
-    return math.ceil(price * MARKET_FEE_BUY)
+    return rounded_market_fee(price, MARKET_FEE_BUY)
 
 
-def market_cap(gid, u, e, dem, ub=None, mv=None):
-    """Самая высокая цена подарка на рынке: MARKET_CAP × его рыночной цены (в пределах MARKET_MIN–MARKET_MAX)."""
-    return min(MARKET_MAX, max(MARKET_MIN, MARKET_CAP * market_base(gid, u, e, dem, ub, mv)))
+def auction_price(value):
+    """Целая цена в монетах, точно представимая и в SQLite, и в браузере."""
+    if isinstance(value, str) and len(value) <= 16 and value.isascii() and value.isdecimal():
+        value = int(value)
+    elif isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if type(value) is int and 1 <= value <= JS_SAFE_INTEGER:
+        return value
+    return None
 
 
 def market_base(gid, u, e, dem, ub=None, mv=None):
-    """Рыночная цена, от которой считаются потолок ставки и «переплата»: не ниже опорной."""
+    """Опорная цена для расчёта комиссии с переплаты и оценки коллекции."""
     ref = market_ref(gid, u, e, dem, ub)
     return max(ref, market_est(gid, u, e, dem, ub, mv) if mv is not None else ref)
 
@@ -8652,7 +8663,7 @@ def market_ref(gid, u, e, dem, ub=None):
 def market_fee_amt(price, rate, ref):
     """Комиссия со сделки: rate с цены до OVER_K опорных, с части выше — не меньше OVER_FEE (переплата между своими невыгодна)."""
     over = max(0, price - math.floor(OVER_K * ref)) if ref else 0
-    return math.ceil((price - over) * rate) + math.ceil(over * max(rate, OVER_FEE))
+    return rounded_market_fee(price - over, rate) + rounded_market_fee(over, max(rate, OVER_FEE))
 
 
 def _median(v):
@@ -8735,7 +8746,7 @@ def independent_market_sales(db, midnight, until, through=None):
 
 
 def confirmed_market_price(base, previous, sales):
-    target = min(MARKET_CAP * base, max(1, base * VAL_MIN, _median([d["price"] for d in sales])))
+    target = min(VAL_MAX_MULT * base, max(1, base * VAL_MIN, _median([d["price"] for d in sales])))
     step = max(1, math.floor(previous * VAL_STEP))
     return round(max(previous - step, min(previous + step, target)))
 
@@ -8898,13 +8909,14 @@ def market_guide(gid, u, mv):
 
 
 def portfolio_estimate(gid, u, book, mv):
-    """Единый сигнал рынка переносится на оценку экземпляра. Лимиты банка и аукциона рассчитываются отдельно."""
+    """Единый сигнал рынка переносится на оценку экземпляра в коллекции и Forbes."""
     key = market_key(gid, u)
     guide = market_guide(gid, u, mv)
     if key not in mv["prices"] and book is not None:
         nominal = portfolio_nominal(gid, u)
         guide = (book * guide + nominal // 2) // nominal
-    return min(guide, market_cap(gid, u, None, None, mv=mv))
+    limit = min(VAL_CAP_MAX, max(VAL_CAP_MIN, VAL_MAX_MULT * market_base(gid, u, None, None, mv=mv)))
+    return min(guide, limit)
 
 
 def migrate_upgrade_appraisals(db):
@@ -8979,8 +8991,8 @@ def market_chg(gid, u, mv):
 
 
 def auc_next(r):
-    """Самая маленькая ставка на лот сейчас: стартовая цена или на AUC_STEP выше нынешней (хотя бы на 1 ₿)."""
-    return int(r["listed"]) if not r["bid_amt"] else max(r["bid_amt"] + 1, math.ceil(r["bid_amt"] * (1 + AUC_STEP)))
+    """Первая ставка может равняться старту. Дальше достаточно прибавить одну монету."""
+    return r["bid_amt"] + 1 if r["bid_amt"] else int(r["listed"])
 
 
 def close_student_auctions(db, sid):
@@ -9058,7 +9070,7 @@ def auc_deal(db, r, buyer, amount, now, e, seen=0):
                                           (r["id"], r["listed_ts"] or 0))}
     second = max((a for sid, a in top.items() if sid != buyer), default=0)
     start = int(r["listed"] or amount)
-    signal = min(amount, max(start, math.ceil(second * (1 + AUC_STEP)))) if second else min(amount, start)
+    signal = min(amount, max(start, second + 1)) if second else min(amount, start)
     glog(db, "trade", r["id"], r["gift"], buyer, amount, ts=now)
     db.x("""INSERT INTO market_deals(gift_id, ts, gift, mkey, tier, price, signal, ref, seller, buyer, bidders)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (r["id"], now, r["gift"], market_key(r["gift"], u), market_tier(r["gift"], u), amount,
@@ -9091,8 +9103,9 @@ def market_expire(db, force=True):
                     continue
                 u = uniq_pub(r["uniq"]) if r["uniq"] else None
                 start = max(1, gift_sell_price(r["gift"], u, e, None, dem, r["paid"], r["up_base"], market_vals(db), r["ts"], r["market_ts"], r["redeem_basis"], r["upgrade_paid"]))
+                bn = auction_price(r["listed"])
                 db.x("UPDATE gifts SET listed=?, listed_ts=?, auc_end=?, buy_now=? WHERE id=?",
-                     (start, now, now + AUC_HOURS * 3600, r["listed"] if r["listed"] > start else None, r["id"]))
+                     (min(start, bn) if bn else start, now, now + AUC_HOURS * 3600, bn, r["id"]))
         done = db.q("SELECT * FROM gifts WHERE listed IS NOT NULL AND auc_end <= ? AND sold IS NULL", (now,))
         e = econ(db) if done else None
         for r in done:
@@ -9647,10 +9660,10 @@ def gift_rows(db, sid, where="", limit=200, prices=None, preview=False):
                        paid=r["paid"] if r["market_from"] or (r["from_sid"] == sid and r["kind"] != "box") else None,
                        mk_ref=base, mk_wait=wait_txt(wait) if wait > 0 else None, mk_chg=market_chg(g[0], u, mv),
                        fee=market_fee(e, r), issued=issued.get(g[0], 0), cap=UNIQ_CAP, ub=r["up_base"],
-                       mk_max=max(max(1, sell) + 1, market_cap(g[0], u, e, dem, r["up_base"], mv)), mk_typ=mk_typ, mk_start=max(1, sell),
+                       mk_max=JS_SAFE_INTEGER, mk_typ=mk_typ, mk_start=max(1, sell),
                        mk_until=r["auc_end"] if r["listed"] is not None else None, mk_bn=r["buy_now"], mk_bid=r["bid_amt"],
                        mk_bids=r["bid_n"] or 0)
-            row["mk_suggest"] = max(row["mk_start"], min(row["mk_max"] - 1, row["guide"] * SELL_PERCENT // 100))
+            row["mk_suggest"] = max(1, row["guide"] * SELL_PERCENT // 100)
             if grace_days:
                 row["appraisal_transition"] = {"days": grace_days, "market_net": market_net}
             if preview and not u and up_now is not None and r["listed"] is None:
@@ -9797,7 +9810,7 @@ def market_rows(db, sids, me, e, issued, dem):
                     "reserved": -reservation["delta"] if reservation else 0,
                     "price": r["bid_amt"] or r["listed"], "ts": r["listed_ts"], "until": r["auc_end"], "mine": r["student_id"] == me,
                     "seller": short_name(r["name"]), "shop": retail_price(db, g[0], e, dem) + (upgrade_tariff(g[0]) if u else 0),
-                    "guide": market_guide(g[0], u, mv), "typ": portfolio_estimate(g[0], u, r["appraisal_base"], mv), "mk_source": portfolio_source(market_key(g[0], u), mv), "max": market_cap(g[0], u, e, dem, r["up_base"], mv),
+                    "guide": market_guide(g[0], u, mv), "typ": portfolio_estimate(g[0], u, r["appraisal_base"], mv), "mk_source": portfolio_source(market_key(g[0], u), mv), "max": JS_SAFE_INTEGER,
                     "chg": market_chg(g[0], u, mv), "mk_ref": market_base(g[0], u, e, dem, r["up_base"], mv), "fee": market_fee(e, r),
                     "back": r["id"] in back, "quick": gift_sell_price(g[0], u, e, issued, dem, r["paid"], r["up_base"], mv, r["ts"], r["market_ts"], r["redeem_basis"], r["upgrade_paid"])})
     return out
