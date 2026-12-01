@@ -11135,8 +11135,8 @@
   // ------------------------------------------------------------ разделы
   const HUB_LEARNING_GROUPS = {
     courses: { name: 'Курсы', icon: 'course', sub: 'ЕГЭ по информатике и программирование на Python', entries: [
-      { key: 'course', icon: 'course', name: 'Курс ЕГЭ', sub: 'Теория и практика по номерам экзамена.', metric: 'Тем просмотрено до конца', location: 'Тема курса', start: 'Начать урок', resume: t => openLesson(t.n, t.slide - 1), access: () => COURSE_OK, go: openCourse },
-      { key: 'python', icon: 'python', name: 'Курс Python', sub: 'Короткие уроки и задачи с проверкой кода.', metric: 'Задач решено', location: 'Уровень', start: 'Начать уровень', resume: t => openPycLevel(t.m, t.l, false, t.task), access: () => PYC_OK, go: openPyc },
+      { key: 'course', icon: 'course', name: 'Курс ЕГЭ', sub: 'Теория и практика по номерам экзамена.', metric: 'Тем просмотрено до конца', location: 'Тема курса', start: 'Начать урок', resume: t => openLesson(t.n, t.slide ? t.slide - 1 : undefined), access: () => COURSE_OK, go: openCourse },
+      { key: 'python', icon: 'python', name: 'Курс Python', sub: 'Короткие уроки и задачи с проверкой кода.', metric: 'Задач решено', location: 'Уровень', start: 'Начать уровень', resume: (t, started) => openPycLevel(t.m, t.l, false, started ? t.task : undefined), access: () => PYC_OK, go: openPyc },
     ] },
     labs: { name: 'Лаборатории', icon: 'lab', sub: 'Модели ЕГЭ, пошаговый Python и Arduino', entries: [
       { key: 'tasks', icon: 'models', name: 'Модели заданий ЕГЭ', sub: 'Меняй параметры и проверяй свои прогнозы.', metric: 'Моделей с верным прогнозом', start: 'Открыть модель', resume: t => openLab('tasks', null, t.id), access: () => LAB_OK, go: () => openLab('tasks') },
@@ -11182,6 +11182,18 @@
       learningCardProgress.delete(card);
       details.hidden = true;
       return;
+    }
+    // The server can resume graded work on another device. This browser also knows
+    // the exact reading position, including theory with no submitted exercise.
+    if (entry.key === 'course' || entry.key === 'python') {
+      const saved = readJSON(codeKey('learning-position'));
+      if (entry.key === 'course' && COURSE.some(group => group.lessons.includes(saved?.course))) {
+        const n = saved.course;
+        progress = { ...progress, started: true, target: { n, title: `№${numLabel(n)} · ${NUM_TOPIC[n]}` } };
+      } else if (entry.key === 'python' && saved?.pyc?.readerTarget && Number.isInteger(saved.pyc.l)) {
+        const { m, l, readerTarget: title } = saved.pyc;
+        progress = { ...progress, started: true, target: { m, l, title } };
+      }
     }
     learningCardProgress.set(card, progress);
     const { done, total, started, target } = progress;
@@ -11535,7 +11547,7 @@
     if (resume && courseShown) {
       const entry = HUB_LEARNING_GROUPS[pageKind]?.entries.find(it => it.key === resume.dataset.learningResume);
       const progress = learningCardProgress.get(resume.closest('.learning-card'));
-      if (progress && entry?.access() && entry.resume && (progress.target || entry.key === 'arduino')) entry.resume(progress.target);
+      if (progress && entry?.access() && entry.resume && (progress.target || entry.key === 'arduino')) entry.resume(progress.target, progress.started);
       else entry?.go();
       return;
     }

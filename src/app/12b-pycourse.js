@@ -75,7 +75,7 @@
     if (!pycEnter()) return;
     const request = ++pycLevelRequest, current = learningSessionGuard();
     navPush({ v: 'pyc' });
-    PYC_L = null;
+    PYC_L = null; PYC_FOCUS = null; appState.DECK = null;
     try { await pycLoad(); } catch (e) { if (!current() || request !== pycLevelRequest) return; if (e.status !== 401) netError(e); return; }
     if (!current() || request !== pycLevelRequest || !appState.courseShown || appState.pageKind !== 'pyc') return;
     if (!PYC.access) { pycLock(); return; }
@@ -127,67 +127,108 @@
     window.scrollTo(0, 0);
   }
 
-  /** Уровень: слайды (как в «Курсе») и задачи с проверкой. */
-  async function openPycLevel(mid, li, keepScroll, task) {
+  function pycLevelAttrs(mid, li) {
+    return `data-pyc-lv="${esc(mid)}:${li}"`;
+  }
+
+  async function openPycLevel(mid, li, keepScroll, task, edge) {
     if (!pycEnter()) return;
     const request = ++pycLevelRequest, current = learningSessionGuard();
+    const gradedTask = keepScroll && task ? trainerEl.querySelector(`[data-pyc-task="${CSS.escape(task)}"]`) : null;
+    const active = () => (!gradedTask || gradedTask.isConnected) && current() && request === pycLevelRequest && appState.courseShown && appState.pageKind === 'pyc';
     navPush({ v: 'pycl', m: mid, l: li });
     let d;
     try {
-      if (!PYC) await pycLoad();
-      if (!current() || request !== pycLevelRequest) return;
+      if (!PYC || !PYC.access) await pycLoad();
+      if (!active()) return;
+      if (!PYC.access) return pycLock('', () => openPycLevel(mid, li, keepScroll, task, edge));
       d = await api(`pyc/level?m=${encodeURIComponent(mid)}&l=${li}`);
     } catch (e) {
-      if (!current() || request !== pycLevelRequest) return;
+      if (!active()) return;
       if (e.status === 403) {
         if (PYC && PYC.access) { toast(e.message, 4000); return openPyc(); }
-        pycLock('', () => openPycLevel(mid, li, keepScroll, task));
+        pycLock('', () => openPycLevel(mid, li, keepScroll, task, edge));
         return;
       }
       netError(e); return;
     }
-    if (!current() || !appState.courseShown || appState.pageKind !== 'pyc' || request !== pycLevelRequest) return;
-    const y = window.scrollY;
+    if (!active()) return;
     PYC_L = d;
-    const m = PYC.modules.find(x => x.id === mid) || { levels: [], open: 1 };
-    const lv = d.level, has = lv.slides.length;
-    const revisedSlides = mid === 'm33' || mid === 'm26' || (mid === 'm24' && li === 3);
-    const deckKey = `pyc:${mid}:${li}${revisedSlides ? ':v2' : ''}`;
-    appState.DECK = has ? { n: deckKey, label: `${pycLabel(d)} · уровень ${li + 1}`, pyc: true, slides: lv.slides } : null;
-    if (!keepScroll) appState.deckI = learningSlide(deckKey);
-    const saved = learningMemory().pyc;
-    if (task && lv.tasks.some(t => t.id === task && !t.ok)) PYC_FOCUS = task;
-    if (!lv.tasks.some(t => t.id === PYC_FOCUS)) PYC_FOCUS = saved?.m === mid && lv.tasks.some(t => t.id === saved.task) ? saved.task : (lv.tasks.find(t => !t.ok) || lv.tasks[0]).id;
-    learningMemory({ pyc: { m: mid, l: li, task: PYC_FOCUS } });
-    const done = lv.tasks.filter(t => t.ok).length;
+    const lv = d.level;
+    const revised = mid === 'm33' || mid === 'm26' || (mid === 'm24' && li === 3);
+    const key = `pyc:${mid}:${li}${revised ? ':v2' : ''}`;
+    const saved = readJSON(codeKey('reader:' + key));
+    const legacy = learningMemory().pyc, legacySlide = learningSlide(key);
+    const oldTask = legacy?.m === mid && legacy.l === li && !legacySlide ? legacy.task : null;
+    const selected = task || (saved ? saved.task : oldTask);
+    const ti = lv.tasks.findIndex(t => t.id === selected);
+    let index = ti >= 0 ? lv.slides.length + ti : (Number.isInteger(saved?.slide) ? saved.slide : legacySlide);
+    if (edge === 'start') index = 0;
+    if (edge === 'end') index = lv.slides.length + lv.tasks.length - 1;
+    d.reader = {key, seen: new Set(Array.isArray(saved?.seen) ? saved.seen : [])};
+    pycShowStep(index, keepScroll);
+  }
+
+  function pycShowStep(index, keepScroll) {
+    const d = PYC_L, lv = d.level, mid = d.id, li = d.l;
+    const slides = lv.slides, tasks = lv.tasks, total = slides.length + tasks.length;
+    index = Math.max(0, Math.min(index, total - 1));
+    const slide = slides[index], task = tasks[index - slides.length];
+    const y = window.scrollY, reader = d.reader;
+    const mods = PYC.modules, mi = mods.findIndex(m => m.id === mid), m = mods[mi];
+    const done = tasks.filter(t => t.ok).length;
+    PYC_FOCUS = task?.id || null;
+    appState.DECK = slide ? { n: reader.key, label: `${pycLabel(d)} · уровень ${li + 1}`, pyc: true, slides } : null;
+    if (slide) {
+      appState.deckI = index;
+      reader.seen.add(index);
+    }
+    const position = {slide: slide ? index : null, task: PYC_FOCUS};
+    writeJSON(codeKey('reader:' + reader.key), {...position, seen: [...reader.seen]});
+    learningMemory({pyc: {m: mid, l: li, ...position, readerTarget: `${d.title} · ${lv.title}`}});
+
+    const groups = mods.map(mod => ({
+      title: mod.title,
+      items: mod.levels.map((level, i) => ({
+        title: level.title, attrs: pycLevelAttrs(mod.id, i),
+        active: mod.id === mid && i === li, disabled: i >= mod.open,
+        done: level.tasks.length > 0 && level.tasks.every(pycDone),
+      })),
+    }));
+    const steps = slides.map((sl, i) => ({
+      title: sl.h, kind: 'theory', done: reader.seen.has(i), attrs: `data-pyc-reader="${i}"`,
+    })).concat(tasks.map(t => ({
+      title: t.h, kind: 'practice', done: t.ok,
+      attrs: `data-pyc-focus="${esc(t.id)}" aria-pressed="${t.id === PYC_FOCUS}"`,
+    })));
+    const levelLink = (mod, l, edge, label) => ({label, attrs: pycLevelAttrs(mod.id, l) + ` data-pyc-edge="${edge}"`});
+    let previous = index > 0 ? {label: 'Назад', attrs: `data-pyc-reader="${index - 1}"`} : null;
+    let next = index + 1 < total ? {label: 'Далее', attrs: `data-pyc-reader="${index + 1}"`} : null;
+    if (!previous) {
+      const prev = li > 0 ? m : mods[mi - 1];
+      if (prev?.open) previous = levelLink(prev, li > 0 ? li - 1 : prev.open - 1, 'end', 'Предыдущий урок');
+    }
+    if (!next) {
+      if (li + 1 < m.open) next = levelLink(m, li + 1, 'start', 'Следующий урок');
+      else if (li + 1 === m.levels.length) {
+        next = mods[mi + 1] ? levelLink(mods[mi + 1], 0, 'start', 'Следующий модуль') : {label: 'К плану курса', attrs: 'data-pyc-home'};
+      }
+    }
+    const solved = mods.reduce((a, mod) => a + pycModDone(mod), 0);
+    const count = mods.reduce((a, mod) => a + pycModTotal(mod), 0);
+    const workshop = PYC_WORKSHOPS[mid];
+    const workshopLink = workshop ? `<button type="button" class="link-btn" ${pycLevelAttrs(workshop[0], 0)}>${esc(workshop[1])}</button>` : '';
+    const unlocking = !next && li + 1 < m.levels.length ? `<p class="fm-note">Для перехода на следующий уровень реши ${lv.need} ${plural(lv.need, 'задачу', 'задачи', 'задач')}. Решено: ${done}.</p>` : '';
+    const goal = index === 0 && lv.goal ? `<p class="pyc-goal">${esc(lv.goal)}</p>` : '';
+    const material = slide ? courseSlidePanel(slides, index) : task ? pycTaskHtml(task, index - slides.length) : '';
     $('#scopeInfo').innerHTML = `<span class="scope-title">Программирование · ${esc(pycLabel(d))}</span><span class="scope-stats">уровень ${li + 1} из ${d.levels}</span>`;
-    trainerEl.innerHTML = `<div class="course lesson pyc">
-      <button type="button" class="link-btn crs-back" data-pyc-home>← К плану курса</button>
-      <div class="crs-l-head"><span class="pyc-mod-ic">${d.icon}</span><div>        <h2>Уровень ${li + 1}. ${esc(lv.title)}</h2><small class="pyc-goal">${esc(lv.goal)}</small></div></div>
-      <div class="pyc-tabs">${m.levels.map((x, i) => `<button type="button" class="${i === li ? 'on' : ''}${i >= m.open ? ' lock' : ''}" data-pyc-lv="${mid}:${i}"
-        ${i >= m.open ? 'disabled' : ''}>${i >= m.open ? '🔒 ' : ''}${i + 1}. ${esc(x.title)}</button>`).join('')}</div>
-      ${PYC_WORKSHOPS[mid] ? `<button type="button" class="btn" data-pyc-lv="${PYC_WORKSHOPS[mid][0]}:0">${PYC_WORKSHOPS[mid][1]}</button>` : ''}
-      ${has ? `<div class="fm-h">1. Теория · ${lv.slides.length} ${plural(lv.slides.length, 'слайд', 'слайда', 'слайдов')}</div>
-      <div class="crs-deck" id="crsDeck">
-        <div class="crs-main"><div class="crs-stage"></div>
-          <div class="crs-nav"><button type="button" class="btn ghost" data-deck="-1">← Назад</button><span class="crs-count"></span>
-            ${MARK_BTN}
-            <span class="crs-zoom"><button type="button" class="icon-btn" data-deck-zoom="-1" title="Мельче">−</button>
-              <button type="button" class="link-btn" data-deck-zoom="0" id="deckZoomLbl" title="Обычный размер">${Math.round(DECK_SCALE * 100)}%</button>
-              <button type="button" class="icon-btn" data-deck-zoom="1" title="Крупнее">+</button></span>
-            <button type="button" class="btn ghost crs-full" data-deck-full title="На весь экран">⤢</button>
-            <button type="button" class="btn primary" data-deck="1">Далее →</button></div></div>
-        <div class="crs-thumbs">${lv.slides.map((t, i) => `<button type="button" class="crs-thumb" data-slide="${i}"><span>${i + 1}. ${esc(t.h)}</span></button>`).join('')}</div>
-      </div>` : ''}
-      <div class="fm-h">${has ? '2. ' : ''}Задачи уровня · решено ${done} из ${lv.tasks.length}</div>
-      ${li + 1 < d.levels ? `<p class="fm-note">${li + 1 < m.open ? '🔓 Следующий уровень уже открыт.' : `Решите ${lv.need} ${plural(lv.need, 'задачу', 'задачи', 'задач')} — откроется уровень ${li + 2}.`}</p>` : ''}
-      <nav class="learning-tasks" aria-label="Задачи урока">${lv.tasks.map((t, i) => `<button type="button" class="btn${t.id === PYC_FOCUS ? ' primary' : ''}" data-pyc-focus="${esc(t.id)}" aria-pressed="${t.id === PYC_FOCUS}">${t.ok ? '✓ ' : ''}${i + 1}. ${esc(t.h)}</button>`).join('')}</nav>
-      <div class="pyc-tasks">${lv.tasks.filter(t => t.id === PYC_FOCUS).map(t => pycTaskHtml(t, lv.tasks.indexOf(t))).join('')}</div>
-      <p class="fm-note">В аккаунте сохраняются прогресс и код, отправленный на проверку. Незавершённые правки и место остановки сохраняются в этом браузере.</p>
-      ${li + 1 < d.levels && li + 1 < m.open ? `<button type="button" class="btn primary pyc-next" data-pyc-lv="${mid}:${li + 1}">Уровень ${li + 2}: ${esc(m.levels[li + 1].title)} →</button>` : ''}
-    </div>`;
-    if (has) renderDeck();
-    $$('.pyc-task .cond').forEach(el => { try { renderMath(el); } catch (e) { /* без формул */ } });
+    trainerEl.innerHTML = courseReader({
+      courseTitle: 'Программирование для ЕГЭ', progressLabel: `Решено ${solved} из ${count} задач`,
+      progressPercent: count ? pct(solved / count) : 0, groups, lessonTitle: lv.title, lessonMeta: d.title,
+      steps, index, body: goal + material + unlocking + workshopLink, previous, next, backAttrs: 'data-pyc-home',
+    });
+    if (slide) finishCourseSlide();
+    else if (task) renderMath(trainerEl.querySelector('.pyc-cond'));
     window.scrollTo(0, keepScroll ? y : 0);
   }
   function pycFilesHtml(files) {
@@ -257,43 +298,45 @@
     const box = form.closest('.pyc-task'), msg = box.querySelector('.pyc-msg');
     const btn = form.querySelector('button[type=submit]');
     if (btn) btn.disabled = true;
-    const current = learningSessionGuard();
+    const current = learningSessionGuard(), level = PYC_L, request = pycLevelRequest, t = pycTask(id);
+    if (!t) return;
+    const onTask = () => current() && appState.courseShown && appState.pageKind === 'pyc'
+      && request === pycLevelRequest && PYC_L === level && box.isConnected;
     let r;
     try {
       await pycFlushHelp();
       if (!current()) return;
       r = await api('pyc/check', { task: id, ...data });
     } catch (e) {
-      if (!current() || !box.isConnected) return;
+      if (!onTask()) return;
       if (btn) btn.disabled = false;
       msg.textContent = e.message || 'Не удалось сохранить ответ. Повтори попытку.';
       if (data.outputs && PY.task?.id === 'pyc:' + id) $('#pycDockStatus').textContent = msg.textContent;
       netError(e); return;
     }
-    if (!current() || !box.isConnected) return;
+    if (!current()) return;
     if (btn) btn.disabled = false;
-    const t = pycTask(id);
-    if (!t) return;
     if (r.verified_rows) {
+      if (!onTask()) return;
       pycSheetResult(t, form, data.rows);
       msg.className = 'pyc-msg'; msg.textContent = `Шаг ${r.verified_rows} принят.`;
       return;
     }
     t.tries = r.tries;
-    PYC.progress[id] = { ok: r.ok || t.ok, tries: r.tries };
+    if (PYC?.progress) PYC.progress[id] = { ok: r.ok || t.ok, tries: r.tries };
     if (r.sol) t.sol = r.sol;
     if (r.ok) {
       t.ok = true;
       t.ans = r.ans;
       if (t.worksheet) writeJSON(pycSheetKey(t), null);
       if (data.answer) writeJSON(codeKey('pyc-answer:' + id), null);
-      if (t.practice?.graded && PY.task?.id === 'pyc:' + id) $('#pycDockStatus').textContent = 'Все наборы пройдены. Задача зачтена.';
+      if (onTask() && t.practice?.graded && PY.task?.id === 'pyc:' + id) $('#pycDockStatus').textContent = 'Все наборы пройдены. Задача зачтена.';
       toast(r.opened ? 'Верно. Открыт следующий уровень' : '✅ Верно!', r.opened ? 4000 : 2000);
       if (r.opened) { await pycLoad().catch(() => {}); }
-      if (!current() || !PYC_L) return;
-      openPycLevel(PYC_L.id, PYC_L.l, true);
+      if (onTask()) await openPycLevel(level.id, level.l, true, id);
       return;
     }
+    if (!onTask()) return;
     if (!t.ok) {
       box.classList.add('bad');
       box.querySelector('.pyc-st').textContent = `попыток: ${r.tries}`;
@@ -316,14 +359,18 @@
   trainerEl.addEventListener('click', e => {
     if (!appState.courseShown) return;
     const lv = e.target.closest('[data-pyc-lv]');
-    if (lv && !lv.disabled) { const [m, l] = lv.dataset.pycLv.split(':'); openPycLevel(m, +l); return; }
+    if (lv && !lv.disabled) {
+      const [m, l] = lv.dataset.pycLv.split(':');
+      openPycLevel(m, +l, false, null, lv.dataset.pycEdge);
+      return;
+    }
     if (appState.pageKind !== 'pyc') return;
+    const step = e.target.closest('[data-pyc-reader]');
+    if (step && PYC_L) { pycShowStep(+step.dataset.pycReader); return; }
     const focus = e.target.closest('[data-pyc-focus]');
     if (focus && PYC_L) {
-      if (PYC_FOCUS !== focus.dataset.pycFocus) {
-        PYC_FOCUS = focus.dataset.pycFocus;
-        openPycLevel(PYC_L.id, PYC_L.l, true);
-      }
+      const lv = PYC_L.level, i = lv.tasks.findIndex(t => t.id === focus.dataset.pycFocus);
+      if (i >= 0 && focus.dataset.pycFocus !== PYC_FOCUS) pycShowStep(lv.slides.length + i);
       return;
     }
     const tests = e.target.closest('[data-pyc-tests]');

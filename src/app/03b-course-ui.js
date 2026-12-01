@@ -7,7 +7,7 @@
   }
   function resetLearningState() {
     ++learningSessionEpoch; ++courseLessonRequest; ++pycLevelRequest; ++labLoadId;
-    confirmedSlides.clear();
+    confirmedSlides.clear(); egeReader = null;
     pycStopTests(); labStop(); resetBugLab();
     PYC = null; PYC_L = null; PYC_FOCUS = null; PYC_PENDING_HELP.clear(); PYC_HELP = Promise.resolve();
     Object.assign(LAB, { context: null, owner: null, result: null, mode: 'net', code: '', stdin: '', index: 0, seen: null });
@@ -153,31 +153,23 @@
     const code = sl.t === 'code' ? `<pre class="sl-code">${highlightPy(sl.code)}</pre>${runBtn(0, sl.ans, sl.out)}` : '';
     return `<div class="sl${sl.dark ? ' sl-dark' : ''}">${kick}<h3 class="sl-h">${esc(sl.h)}</h3><div class="sl-body">${safeHtml(sl.html || '')}${code}</div></div>`;
   }
-  function renderDeck() {
-    const box = $('#crsDeck');
-    if (!box || !appState.DECK) return;
-    const sl = appState.DECK.slides;
-    appState.deckI = Math.max(0, Math.min(appState.deckI, sl.length - 1));
-    box.querySelector('.crs-stage').innerHTML = slideHtml(sl[appState.deckI], appState.deckI);
+  // Keep the slide's drawing surface and example indices stable in either course reader.
+  function courseSlidePanel(slides, index) {
+    return `<div id="crsDeck"><div class="crs-stage">${slideHtml(slides[index], index)}</div>
+      <div class="course-slide-tools crs-nav"><span class="course-slide-count">Теория · <span class="crs-count">${index + 1} / ${slides.length}</span></span>
+        ${MARK_BTN}<span class="crs-zoom"><button type="button" class="icon-btn" data-deck-zoom="-1" aria-label="Уменьшить текст">−</button>
+          <button type="button" class="link-btn" data-deck-zoom="0" id="deckZoomLbl" title="Обычный размер">${Math.round(DECK_SCALE * 100)}%</button>
+          <button type="button" class="icon-btn" data-deck-zoom="1" aria-label="Увеличить текст">+</button></span>
+        <button type="button" class="btn ghost crs-full" data-deck-full title="На весь экран" aria-label="Полноэкранный режим">⤢</button>
+      </div></div>`;
+  }
+  function finishCourseSlide() {
+    const stage = $('#crsDeck .crs-stage');
+    if (!stage) return;
+    renderMath(stage);
     markAttach();
-    box.querySelector('.crs-count').textContent = `${appState.deckI + 1} / ${sl.length}`;
-    const chapters = $('#crsChapter');
-    if (chapters) {
-      for (const option of chapters.options) {
-        if (+option.value > appState.deckI) break;
-        chapters.value = option.value;
-      }
-    }
-    deckSeen(appState.deckI + 1, sl.length);
-    learningRememberSlide();
-    box.querySelector('[data-deck="-1"]').disabled = appState.deckI === 0;
-    box.querySelector('[data-deck="1"]').disabled = appState.deckI === sl.length - 1;
-    box.querySelectorAll('.crs-thumb').forEach((t, k) => t.classList.toggle('on', k === appState.deckI));
-    box.querySelector('.crs-thumb.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    renderMath(box.querySelector('.crs-stage'));
     fitSlide();
   }
-  function deckGo(d) { appState.deckI += d; renderDeck(); }
   // докуда долистал презентацию — учитель видит в прогрессе курса (отправляем только новый максимум)
   const confirmedSlides = new Map();
   function deckSeen(k, total) {
@@ -188,47 +180,21 @@
       if (current()) confirmedSlides.set(n, Math.max(k, confirmedSlides.get(n) || 0));
     }).catch(() => {});
   }
-  // масштаб слайда: на весь экран — подгоняем под экран; кнопки − / + меняют размер вручную
   let DECK_SCALE = 1;
   try { DECK_SCALE = +localStorage.getItem('egeTrainer.deckScale') || 1; } catch (e) { /* нет доступа */ }
-  const DECK_W = 960;                                    // «расчётная» ширина слайда для полноэкранного режима
-  /** Размер слайда. Обычный вид — масштаб кнопками − / +; на весь экран — по ширине экрана, и масштаб больше 100 %
-      не раздвигает слайд шире экрана: текст крупнее, а слайд уже и прокручивается вниз.
-      data-w — сколько места у слайда в его собственных пикселях: по нему колонки складываются в одну (CSS ниже). */
   function fitSlide() {
-    const deck = $('#crsDeck'), stage = deck && deck.querySelector('.crs-stage'), sl = stage && stage.querySelector('.sl');
+    const stage = $('#crsDeck .crs-stage'), sl = stage?.querySelector('.sl');
     if (!sl) return;
-    sl.style.zoom = '';
-    sl.style.width = '';
-    // раскладка под ширину inner (в «своих» пикселях слайда): data-w для колонок; код не помещается — пара колонок
-    // складывается в одну, не хватает и так — код чуть мельче
-    const layout = inner => {
-      sl.dataset.w = inner < 520 ? 'xs' : inner < 840 ? 'sm' : inner < 1180 ? 'md' : 'lg';
-      const wide = c => c.scrollWidth > c.clientWidth + 3;
-      sl.querySelectorAll('.sl-split, .sl-blocks').forEach(g => g.classList.remove('one'));
-      sl.querySelectorAll('.sl-code').forEach(c => c.classList.remove('tight'));
-      sl.querySelectorAll('.sl-split, .sl-blocks').forEach(g => { if ([...g.querySelectorAll('.sl-code')].some(wide)) g.classList.add('one'); });
-      sl.querySelectorAll('.sl-code').forEach(c => { if (wide(c)) c.classList.add('tight'); });
-    };
-    if (document.fullscreenElement !== deck) {
-      if (DECK_SCALE !== 1) sl.style.zoom = DECK_SCALE;
-      layout((stage.clientWidth - 4) / DECK_SCALE);
-      return;
-    }
-    // на весь экран: масштаб меняет «расчётную» ширину слайда (130 % — слайд уже, текст крупнее),
-    // а потом слайд целиком вписывается в экран и по ширине, и по высоте — ничего не уезжает за край
-    const W = stage.clientWidth - 8, H = stage.clientHeight - 8;
-    const fit = inner => { sl.style.width = inner + 'px'; layout(inner); return Math.min(W / inner, H / sl.scrollHeight); };
-    // пробуем несколько ширин и берём ту, где текст крупнее всего: короткий слайд — узкий и крупный,
-    // три программы рядом — широкий, чтобы они не встали столбиком и не уменьшились
-    const base = Math.max(560, Math.min(1400, DECK_W / DECK_SCALE));
-    let best = null;
-    for (const w of [...new Set([base, 960, 1200, 1400].filter(w => w >= base))]) {
-      const z = fit(w);
-      if (!best || z > best.z * 1.04) best = { w, z };
-    }
-    fit(best.w);                                                     // раскладка — под выбранную ширину
-    sl.style.zoom = Math.max(0.5, best.z);
+    sl.style.zoom = DECK_SCALE === 1 ? '' : DECK_SCALE;
+    const width = stage.clientWidth / DECK_SCALE;
+    sl.dataset.w = width < 520 ? 'xs' : width < 840 ? 'sm' : width < 1180 ? 'md' : 'lg';
+    const wide = el => el.scrollWidth > el.clientWidth + 3;
+    sl.querySelectorAll('.sl-code').forEach(el => el.classList.remove('tight'));
+    sl.querySelectorAll('.sl-split, .sl-blocks').forEach(group => {
+      group.classList.remove('one');
+      if ([...group.querySelectorAll('.sl-code')].some(wide)) group.classList.add('one');
+    });
+    sl.querySelectorAll('.sl-code').forEach(el => el.classList.toggle('tight', wide(el)));
   }
   function deckZoom(d) {
     DECK_SCALE = d ? Math.round(Math.min(1.8, Math.max(0.6, DECK_SCALE + d * 0.1)) * 10) / 10 : 1;
@@ -240,68 +206,121 @@
   document.addEventListener('fullscreenchange', () => setTimeout(fitSlide, 50));
   window.addEventListener('resize', () => { if ($('#crsDeck')) fitSlide(); });
   document.fonts?.ready.then(() => { if ($('#crsDeck')) fitSlide(); });   // моноширинный шрифт догрузился — ширина кода другая
-  let courseLessonRequest = 0;
-  async function openLesson(n, slide) {
+  let courseLessonRequest = 0, egeReader = null;
+  function courseResources(n) {
+    const lab = {7:'image', 10:'net', 19:'game'}[n];
+    const workshop = n === 24 ? ['m33', 'Практика Python · регулярные выражения'] :
+      n === 26 ? ['m26', 'Практика Python · задачи №26'] : null;
+    if (!lab && !workshop) return '';
+    return `<div class="course-step-links">
+      ${lab ? `<button type="button" class="btn" data-learning-lab="${lab}">Исследовать в лаборатории</button>` : ''}
+      ${workshop ? `<button type="button" class="btn" data-pyc-lv="${workshop[0]}:0">${workshop[1]}</button>` : ''}
+      ${n === 26 ? '<button type="button" class="btn ghost" data-pyc-lv="m35:0">Практикум · журнал событий</button>' : ''}
+    </div>`;
+  }
+  function courseChapters(n, slides, index) {
+    if (n !== 24 && n !== 26) return '';
+    const chapters = slides.flatMap((s, i) => i === 0 || s.t === 'section' || s.chapter ? [{i, title: s.chapter || s.h}] : []);
+    if (!chapters.length) return '';
+    const selected = chapters.filter(c => c.i <= index).pop();
+    const start = slides.findIndex(s => s.startHere);
+    return `<div class="crs-chapters"><label>Раздел теории <select class="inp" data-course-chapter>${chapters.map(c =>
+      `<option value="${c.i}"${c === selected ? ' selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label>
+      ${start < 0 ? '' : `<button type="button" class="btn" data-slide="${start}">${esc(slides[start].startLabel || slides[start].h)}</button>`}</div>`;
+  }
+  function coursePracticeStep(n, set) {
+    const a = courseSet(`crs-${n}-${set.key}`), total = a?.tasks.length || 0;
+    const remaining = total ? asgLeft(a) : [];
+    const done = total - remaining.length;
+    const target = remaining.find(id => byId.has(id)) || (done === total && a?.tasks.find(id => byId.has(id)));
+    return {
+      title: set.name, kind: 'practice', key: set.key, done: total > 0 && done === total, attrs: `data-ege-practice="${set.key}"`,
+      body: `<section class="course-practice-step"><h3>${esc(set.name)}</h3><p>${esc((COURSE_SET_NOTES[n] || {})[set.key] || set.note)}</p>
+        <p>${total ? `Решено ${done} из ${total}` : 'Для этого уровня пока нет заданий.'}</p>
+        ${target ? `<button type="button" class="btn primary" data-set-task="${esc(target)}" data-set="${esc(a.id)}">${done === total ? 'Решить ещё раз' : done ? 'Продолжить решать' : 'Начать решать'}</button>` : ''}
+        ${total ? `<button type="button" class="btn ghost" data-course-set="${esc(a.id)}">Список заданий</button>` : ''}
+        <button type="button" class="link-btn" data-go-num="${n}">Все задания №${numLabel(n)}</button>
+      </section>`
+    };
+  }
+  function renderEgeStep(index) {
+    const view = egeReader;
+    if (!view || !Number.isInteger(index) || !view.steps[index]) return;
+    const {n, slides, steps, groups} = view, step = steps[index];
+    view.index = index;
+    const memory = learningMemory(), theory = step.kind === 'theory', hasSlide = theory && slides.length > 0;
+    if (hasSlide) {
+      appState.deckI = index;
+      view.seen.add(index);
+      step.done = true;
+      deckSeen(index + 1, slides.length);
+    }
+    if (!theory || hasSlide) {
+      const cursor = { ...(memory.coursePractice || {}) };
+      if (theory) delete cursor[n]; else cursor[n] = step.key;
+      const patch = { course: n, coursePractice: cursor };
+      if (hasSlide) {
+        patch.slides = { ...memory.slides, [n]: index };
+        patch.courseSeen = { ...memory.courseSeen, [n]: [...view.seen] };
+      }
+      learningMemory(patch);
+    }
+    const body = hasSlide ? courseChapters(n, slides, index) + courseSlidePanel(slides, index) :
+      step.body || `<p role="alert">Не удалось загрузить теорию урока.</p><button type="button" class="btn" data-lesson="${n}">Повторить</button>`;
+    const lessonIndex = view.siblings.indexOf(n);
+    const prevLesson = view.siblings[lessonIndex - 1], nextLesson = view.siblings[lessonIndex + 1];
+    const previous = index > 0 ? {label: 'Назад', attrs: 'data-deck="-1"'} :
+      prevLesson ? {label: 'Предыдущий урок', attrs: `data-lesson="${prevLesson}" data-ege-edge="end"`} : null;
+    const next = index < steps.length - 1 ? {label: 'Далее', attrs: 'data-deck="1"'} :
+      nextLesson ? {label: 'Следующий урок', attrs: `data-lesson="${nextLesson}" data-ege-edge="start"`} : {label: 'К плану курса', attrs: 'data-course-back'};
+    trainerEl.innerHTML = '<div class="course lesson course-reader-page">' + courseReader({
+      courseTitle: 'ЕГЭ по информатике', progressLabel: `Освоено тем: ${view.done} из ${view.total}`,
+      progressPercent: pct(view.done / view.total), groups, lessonTitle: `№${numLabel(n)}. ${NUM_TOPIC[n]}`,
+      lessonMeta: view.module, steps, index, body: body + courseResources(n), previous, next, backAttrs: 'data-course-back'
+    }) + '</div>';
+    if (hasSlide) finishCourseSlide(); else markAttach();
+    if (document.fullscreenElement === trainerEl) trainerEl.scrollTop = 0; else window.scrollTo(0, 0);
+  }
+  async function openLesson(n, slide, edge) {
     if (!appState.COURSE_OK) return openCourse();
-    abandonCurrent();
+    const mod = COURSE.find(m => m.lessons.includes(n));
+    if (!mod) return openCourse();
     if (!leaveExam()) return;
+    abandonCurrent();
     appState.courseShown = true; appState.pageKind = null; appState.cur = null;
     const request = ++courseLessonRequest, current = learningSessionGuard();
     learningMemory({ course: n });
     navPush({ v: 'lesson', n });
-    appState.DECK = null;
-    appState.deckI = 0;
-    const counts = d => TASKS.filter(t => t.n === n && visible(t) && (!d || d.includes(t.d))).length;
-    const mod = COURSE.findIndex(m => m.lessons.includes(n));
+    appState.DECK = null; appState.deckI = 0; egeReader = null;
     $('#scopeInfo').innerHTML = `<span class="scope-title">Курс · №${numLabel(n)}</span>`;
     trainerEl.innerHTML = '<p class="fm-note" role="status">Загружаю урок…</p>';
-    let lesson = null;
-    try { lesson = await api('course/lesson?n=' + n); } catch (e) { if (!current() || request !== courseLessonRequest) return; if (e.status === 403) { appState.COURSE_OK = false; return openCourse(); } }
+    let lesson;
+    try { lesson = await api('course/lesson?n=' + n); } catch (e) {
+      if (!current() || request !== courseLessonRequest || !appState.courseShown || appState.pageKind !== null) return;
+      if (e.status === 403) { appState.COURSE_OK = false; return openCourse(); }
+    }
     if (!current() || !appState.courseShown || appState.pageKind !== null || request !== courseLessonRequest) return;
-    const has = lesson && lesson.slides && lesson.slides.length;
-    if (has) { appState.DECK = lesson; appState.deckI = Number.isInteger(slide) ? Math.max(0, Math.min(slide, has - 1)) : learningSlide(n); }
-    const workshop = n === 24 ? 'm33' : n === 26 ? 'm26' : null;
-    const chapters = has && workshop ? lesson.slides.flatMap((s, i) =>
-      i === 0 || s.t === 'section' || s.chapter ? [{i, label: s.chapter || s.h}] : []) : [];
-    const start = has ? lesson.slides.findIndex(s => s.startHere) : -1;
-    const deck = has ? `<div class="crs-deck" id="crsDeck">
-        <div class="crs-main"><div class="crs-stage"></div>
-          <div class="crs-nav"><button type="button" class="btn ghost" data-deck="-1">← Назад</button><span class="crs-count"></span>
-            ${MARK_BTN}
-            <span class="crs-zoom"><button type="button" class="icon-btn" data-deck-zoom="-1" title="Мельче">−</button>
-              <button type="button" class="link-btn" data-deck-zoom="0" id="deckZoomLbl" title="Обычный размер">${Math.round(DECK_SCALE * 100)}%</button>
-              <button type="button" class="icon-btn" data-deck-zoom="1" title="Крупнее">+</button></span>
-            <button type="button" class="btn ghost crs-full" data-deck-full title="На весь экран">⤢</button>
-            <button type="button" class="btn primary" data-deck="1">Далее →</button></div></div>
-        <div class="crs-thumbs">${lesson.slides.map((t, i) => `<button type="button" class="crs-thumb" data-slide="${i}"><span>${i + 1}. ${esc(t.h)}</span></button>`).join('')}</div>
-      </div>` : '<p class="fm-note">Не удалось загрузить теорию. Открой тему ещё раз; практика ниже доступна.</p>';
-    trainerEl.innerHTML = `<div class="course lesson">
-      <button type="button" class="link-btn crs-back" data-course-back>← К плану курса</button>
-      <div class="crs-l-head"><span class="num-badge${badgeCls(n)}">${numLabel(n)}</span><div>${COURSE[mod].archive ? '<div class="crs-kicker">Архив · нет в КИМ ЕГЭ-2027</div>' : ''}
-        <h2>№${numLabel(n)}. ${esc(NUM_TOPIC[n])}</h2></div></div>
-      ${learningFormat}
-      ${[7, 10, 19].includes(n) ? `<div class="learning-return"><button type="button" class="btn" data-learning-lab="${{7:'image',10:'net',19:'game'}[n]}">Исследовать в лаборатории →</button><span>Измени условия, проверь предположение и вернись к этой теме.</span></div>` : ''}
-      <div class="fm-h">1. Теория${has ? ` · ${lesson.slides.length} слайдов` : ''}</div>
-      ${chapters.length ? `<div class="crs-chapters"><label>Раздел теории <select class="inp" id="crsChapter" data-course-chapter>${chapters.map(c =>
-        `<option value="${c.i}">${esc(c.label)}</option>`).join('')}</select></label>
-        ${start >= 0 ? `<button type="button" class="btn" data-slide="${start}">${esc(lesson.slides[start].startLabel || lesson.slides[start].h)}</button>` : ''}</div>` : ''}
-      ${deck}
-      <div class="fm-h">2. Практика по уровням</div>
-      ${workshop ? `<p><button type="button" class="btn" data-pyc-lv="${workshop}:0">${n === 24 ? 'Практика Python · регулярные выражения' : 'Практика Python · задачи №26'}</button>
-        ${n === 26 ? '<button type="button" class="btn ghost" data-pyc-lv="m35:0">Практикум · журнал событий</button>' : ''}</p>` : ''}
-      <div class="crs-sets">${COURSE_SETS.map((st, i) => {
-        const a = courseSet(`crs-${n}-${st.key}`), total = a ? a.tasks.length : 0, done = total - asgLeft(a).length;
-        return `<div class="crs-set${total && done === total ? ' done' : ''}"><span class="crs-set-ic">${st.icon}</span>
-          <span class="crs-set-txt"><b>${i + 1}. ${st.name}</b><small>${(COURSE_SET_NOTES[n] || {})[st.key] || st.note}</small>
-            <i class="xp-bar"><b style="width:${total ? pct(done / total) : 0}%"></b></i></span>
-          <span class="crs-set-n">${total ? `решено ${done} из ${total}` : 'нет заданий'}</span>
-          <button type="button" class="btn ${total && done < total ? 'primary' : 'ghost'}" data-course-set="${a ? a.id : ''}" ${total ? '' : 'disabled'}>${!total ? '—' : done === total ? 'Повторить' : done ? 'Продолжить' : 'Решать'}</button></div>`;
-      }).join('')}</div>
-      <p class="fm-note">Задания внутри подборки идут по порядку, сначала нерешённые. Решённое засчитывается и в тренажёре.</p>
-      <button type="button" class="btn ghost" data-go-num="${n}">Все задания №${numLabel(n)} в тренажёре</button>
-    </div>`;
-    if (has) renderDeck();
-    window.scrollTo(0, 0);
+    const slides = lesson?.slides || [];
+    appState.DECK = lesson || { n, slides };
+    const memory = learningMemory(), seen = new Set(memory.courseSeen?.[n] || []);
+    const steps = slides.map((sl, i) => ({title: sl.h || `Шаг ${i + 1}`, kind: 'theory', done: seen.has(i), attrs: `data-slide="${i}"`}));
+    if (!steps.length) steps.push({title: 'Теория', kind: 'theory', attrs: 'data-slide="0"'});
+    steps.push(...COURSE_SETS.map(st => coursePracticeStep(n, st)));
+    const groups = COURSE.map(m => ({title: m.title, items: m.lessons.map(number => ({
+      title: `№${numLabel(number)}. ${NUM_TOPIC[number]}`, attrs: `data-lesson="${number}"`,
+      active: number === n, done: lessonState(number) === 'done'
+    }))}));
+    const activeItems = groups.flatMap((g, i) => COURSE[i].archive ? [] : g.items);
+    const siblings = COURSE.filter(m => !!m.archive === !!mod.archive).flatMap(m => m.lessons);
+    egeReader = { n, slides, steps, groups, module: mod.title, siblings, seen,
+      done: activeItems.filter(item => item.done).length, total: activeItems.length };
+    const savedSet = steps.findIndex(s => s.kind === 'practice' && s.key === memory.coursePractice?.[n]);
+    const slideIndex = Number.isInteger(slide) ? slide : learningSlide(n);
+    let start = Math.max(0, Math.min(slideIndex, slides.length - 1));
+    if (!Number.isInteger(slide) && savedSet >= 0) start = savedSet;
+    if (edge === 'start') start = 0;
+    if (edge === 'end') start = steps.length - 1;
+    renderEgeStep(start);
   }
   /** Страница подборки курса: все задания списком, видно решённые, любое можно открыть. */
   function openCourseSet(id) {
@@ -356,33 +375,32 @@
     if (pyOpen()) pySync(); else togglePy(true);
   }
   document.addEventListener('keydown', e => {
-    if (!appState.courseShown || !appState.DECK || !$('#crsDeck') || e.target.closest('input, textarea, select')) return;
-    if (!$('#forecastModal').hidden) return;
-    if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); deckGo(1); }
-    if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); deckGo(-1); }
+    if (!trainerEl.querySelector('.course-reader') || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey ||
+        e.target.closest('input,textarea,select,[contenteditable="true"],dialog,details,button,a') || !$('#forecastModal').hidden) return;
+    const direction = { ArrowRight: 'next', ArrowLeft: 'prev' }[e.key];
+    const btn = direction && trainerEl.querySelector(`[data-reader-${direction}]:not(:disabled)`);
+    if (btn) { e.preventDefault(); btn.click(); }
   });
   trainerEl.addEventListener('change', e => {
-    if (e.target.matches('[data-course-chapter]') && appState.DECK) {
-      appState.deckI = +e.target.value;
-      renderDeck();
-    }
+    if (e.target.matches('[data-course-chapter]')) renderEgeStep(+e.target.value);
   });
   trainerEl.addEventListener('click', e => {
     if (!appState.courseShown) return;
     const l = e.target.closest('[data-lesson]');
-    if (l) { openLesson(+l.dataset.lesson); return; }
+    if (l) { openLesson(+l.dataset.lesson, undefined, l.dataset.egeEdge); return; }
     if (e.target.closest('[data-course-back]')) { openCourse(); return; }
     const dg = e.target.closest('[data-deck]');
-    if (dg) { deckGo(+dg.dataset.deck); return; }
+    if (dg && egeReader) { renderEgeStep(egeReader.index + +dg.dataset.deck); return; }
     const th = e.target.closest('[data-slide]');
-    if (th) { appState.deckI = +th.dataset.slide; renderDeck(); return; }
+    if (th && appState.pageKind === null) { renderEgeStep(+th.dataset.slide); return; }
+    const practice = e.target.closest('[data-ege-practice]');
+    if (practice && egeReader) { renderEgeStep(egeReader.steps.findIndex(s => s.key === practice.dataset.egePractice)); return; }
     const py = e.target.closest('[data-py-slide]');
     if (py) { slideToPy(py.dataset.pySlide); return; }
     const dz = e.target.closest('[data-deck-zoom]');
     if (dz) { deckZoom(+dz.dataset.deckZoom); return; }
     if (e.target.closest('[data-deck-full]')) {
-      const d = $('#crsDeck');
-      if (document.fullscreenElement) document.exitFullscreen(); else d?.requestFullscreen?.().catch(() => {});
+      if (document.fullscreenElement) document.exitFullscreen(); else trainerEl.requestFullscreen?.().catch(() => {});
       return;
     }
     const g = e.target.closest('[data-go-num]');

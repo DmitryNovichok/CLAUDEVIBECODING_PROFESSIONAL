@@ -5,11 +5,6 @@
     if (patch) { Object.assign(saved, patch); writeJSON(key, saved); }
     return saved;
   }
-  function learningRememberSlide() {
-    if (!appState.DECK) return;
-    const saved = learningMemory(), slides = saved.slides || {};
-    slides[appState.DECK.n] = appState.deckI; learningMemory({ slides });
-  }
   function learningSlide(n) { const i = (learningMemory().slides || {})[n]; return Number.isInteger(i) && i >= 0 ? i : 0; }
   const learningFormat = '';   // служебная заметка о формате тем убрана со страниц (unslop U5); источник тем — в шапке курса
   function learningLabContext() {
