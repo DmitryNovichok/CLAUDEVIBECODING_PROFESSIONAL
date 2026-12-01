@@ -446,7 +446,10 @@
     const about = [t.src ? t.src + (t.au ? ' (авторское)' : '') : BANKS.length > 1 ? bankTitle(t.bank) : '',
       t.y && !(t.src || '').includes(String(t.y)) ? (t.dt ? 'добавлено ' + t.dt.split('-').reverse().join('.') : t.y + ' г.') : ''].filter(Boolean).join(' · ');
     const fb = (GAME && GAME.fire_bonus) || 0;      // огонёк: +1 % за день к опыту (сервер считает так же)
-    if (!(P.tasks[t.id] || {}).c) meta.push(`<span class="xp-tag" title="Столько опыта за первое верное решение: ${t.n <= 10 ? '10 XP за №1–10' : `${xpNum(t.n)} XP за №${numLabel(t.n)}`}${(t.r || 1) > 1 ? ` и +${5 * ((t.r || 1) - 1)} за сложность` : ''}${fb ? ` и +${fb}% за огонёк` : ''}">+${fb ? Math.floor(xpFor(t) * (100 + fb) / 100 + 0.5) : xpFor(t)} XP${fb ? ' 🔥' : ''}</span>`);
+    if (!(P.tasks[t.id] || {}).c) {
+      const base = `${t.n <= 10 ? '10 XP за №1–10' : `${xpNum(t.n)} XP за №${numLabel(t.n)}`}${(t.r || 1) > 1 ? ` и +${5 * ((t.r || 1) - 1)} за сложность` : ''}`;
+      meta.push(`<span class="xp-tag" title="Базовый опыт за решение с первой попытки — ${base}. С 21-й новой зачтённой задачи за день начисляется 50% обычной награды, с 21-й задачи одного номера ЕГЭ за день — 30%.">База ${xpFor(t)} XP${fb ? ` · 🔥 +${fb}%` : ''}</span>`);
+    }
     if (t.sn) meta.push(`<span class="sn-tag" title="Номер задания на сайте: назови его — его найдут поиском «#${t.sn}»">#${t.sn}</span>`);
     let { chip, line } = reasonHtml(t, cur.why);
     if (isOutdated(t)) {

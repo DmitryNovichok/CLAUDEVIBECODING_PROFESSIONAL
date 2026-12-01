@@ -2363,6 +2363,7 @@ class DB(Transactional):
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('mcko_btc_since', ?)", (str(time.time()),))
             # бонус ₿ за решённое задание и за самостоятельную — тоже с первого запуска версии (за прошлое разом не начисляем)
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('task_btc_since', ?)", (str(time.time()),))
+            c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('task_reward_limits_since', ?)", (str(time.time()),))
             # минимальное время на №24–27 — с первого запуска версии: раньше решённое не пересчитываем
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('hard_min_since', ?)", (str(time.time()),))
             # бонус огонька к опыту и ₿ — за решённое после этой версии (прошлый опыт и лиги не пересчитываем)
@@ -10106,6 +10107,7 @@ def _game_summary(db, sid, brief=False, windows=None):
     rank_xp = {k: 0 for k in rank_win}
     rank_btc = {k: Fraction(0) for k in rank_win}
     rank_seen, rank_err = {k: set() for k in rank_win}, {k: set() for k in rank_win}
+    rank_known = set()                 # уже решено или ответ показан, в том числе до начала периода
 
     def earn(v, ts):
         if ts >= day_cut:
@@ -10114,7 +10116,7 @@ def _game_summary(db, sid, brief=False, windows=None):
             if a <= ts < b:
                 rank_btc[k] += v
 
-    def gain(v, ts, why=None, boost=None, mine=True):
+    def gain(v, ts, why=None, boost=None, mine=True, reward_pct=100):
         nonlocal xp, week, xp_day, xp_month, xp_wk
         if v > 0 and cheat and cheat[0] <= ts < cheat[1]:
             if why:
@@ -10124,6 +10126,9 @@ def _game_summary(db, sid, brief=False, windows=None):
         if fp:                                     # огонёк: +fp % к опыту за задание или вариант (а с ним — и к ₿ за опыт)
             v = math.floor(Fraction(v * (100 + fp), 100) + Fraction(1, 2))
             why = why and f"{why} · 🔥+{fp}%"
+        if reward_pct < 100:
+            v = (v * reward_pct + 50) // 100
+            why = f"{why} · {reward_pct}% награды за задание"
         if why:
             xplog.append((ts, v, why))
         xp += v
@@ -10170,12 +10175,19 @@ def _game_summary(db, sid, brief=False, windows=None):
         return min(FIRE_BONUS_MAX, n * FIRE_BONUS_PCT)
 
     task_btc, task_since = Fraction(0), setting_since(db, "task_btc_since")
+    limits_since = setting_since(db, "task_reward_limits_since")
+    count_since, _ = ranking_rules.period_bounds("day", limits_since)
+    reward_day, day_solves, solves_by_number = None, 0, {}
     for r, skip in zip(rows, skips):
-        for k, (a, b) in rank_win.items():              # для рейтинга: каждое задание периода, ошибся ли в нём
-            if a <= r["ts"] < b:
-                rank_seen[k].add(r["task_id"])
-                if (r["score"] or 0) < 1:
-                    rank_err[k].add(r["task_id"])
+        tid, score = r["task_id"], r["score"] or 0
+        if tid not in rank_known:
+            for k, (a, b) in rank_win.items():
+                if a <= r["ts"] < b:
+                    rank_seen[k].add(tid)
+                    if score < 1:
+                        rank_err[k].add(tid)
+            if score > 0 or r["revealed"]:
+                rank_known.add(tid)
         # уже решённое или с подсмотренным ответом — ни опыта, ни огонька, ни серий, ни достижений (см. reward_skips)
         if skip:
             if (r["score"] or 0) > 0 and not brief:
@@ -10250,12 +10262,24 @@ def _game_summary(db, sid, brief=False, windows=None):
                             rank_btc[k] -= BTC_FAST_FINE
             else:
                 if tid not in solved:              # опыт — только за первое решение задания, откуда бы ни пришёл ответ
+                    reward_pct = 100
+                    forfeited = cheat and cheat[0] <= ts < cheat[1]
+                    if ts >= count_since and not forfeited:
+                        moscow_day = datetime.fromtimestamp(ts, ranking_rules.MSK).date()
+                        if reward_day != moscow_day:
+                            reward_day, day_solves = moscow_day, 0
+                            solves_by_number.clear()
+                        day_solves += 1
+                        n = r["n"]
+                        solves_by_number[n] = solves_by_number.get(n, 0) + 1
+                        if ts >= limits_since and day_solves > 20:
+                            reward_pct = 30 if solves_by_number[n] > 20 else 50
                     gain(round(task_xp(kn, (APP.bank.tasks.get(tid) or {}).get("r")) * (1 if r["score"] == 1 else 0.5)), ts,
-                         f"№{kim.label(r['n'])} — решено" + ("" if r["score"] == 1 else " со 2-й попытки"), "task")
+                         f"№{kim.label(r['n'])} — решено" + ("" if r["score"] == 1 else " со 2-й попытки"), "task", reward_pct=reward_pct)
                     # и бонус ₿ по номеру; самостоятельная считается целиком, как вариант (ниже)
-                    if ts >= task_since and r["reason"] != WORK_REASON and not (cheat and cheat[0] <= ts < cheat[1]):
+                    if ts >= task_since and r["reason"] != WORK_REASON and not forfeited:
                         bonus = (TASK_BTC.get(kn or 0, 0) * (1 if r["score"] == 1 else Fraction(1, 2)) * earn_at(db, ts)
-                                 * promo_mult(db, ts, "task") * Fraction(100 + fire_pct(ts), 100))
+                                 * promo_mult(db, ts, "task") * Fraction(100 + fire_pct(ts), 100) * Fraction(reward_pct, 100))
                         task_btc += bonus
                         earn(bonus, ts)
             if first_time:
