@@ -5,6 +5,8 @@
   const PYC_PENDING_HELP = new Map();
   let PYC = null;                        // план курса и прогресс с сервера
   let PYC_L = null;                      // открытый уровень
+  let pycTrack = '';
+  const pycModules = track => PYC.modules.filter(m => track ? m.id === track : m.group !== 'olympiad');
   const PYC_STARS = n => '★'.repeat(n) + '☆'.repeat(Math.max(0, 3 - n));
   const pycDone = id => !!((PYC && PYC.progress[id]) || {}).ok;
   const pycModDone = m => m.levels.reduce((a, lv) => a + lv.tasks.filter(pycDone).length, 0);
@@ -16,7 +18,7 @@
     m27: ['m36', 'Открыть тренажёр кластеризации по энергии'],
     m32: ['m36', 'Открыть тренажёр кластеризации по энергии'],
   };
-  const pycLabel = m => (m.archive || ARCHIVE[m.n] ? `Архив · ${numLabel(m.n)}` : m.n ? `№${m.n === 19 ? '19–21' : m.n}` : m.id === 'm12' ? 'Архивная тема' : 'Старт');
+  const pycLabel = m => (m.group === 'olympiad' || m.id === pycTrack ? 'ВсОШ' : m.archive || ARCHIVE[m.n] ? `Архив · ${numLabel(m.n)}` : m.n ? `№${m.n === 19 ? '19–21' : m.n}` : m.id === 'm12' ? 'Архивная тема' : 'Старт');
 
   async function pycLoad() {
     const current = learningSessionGuard(), result = await api('pyc');
@@ -30,13 +32,13 @@
     $('#scopeInfo').innerHTML = '<span class="scope-title">Программирование</span>';
     if (msg || !appState.PYC_PW) {
       trainerEl.innerHTML = `<div class="course"><div class="crs-lock"><div class="crs-lock-ic">🔒</div>
-        <h2>Курс «Программирование для ЕГЭ» — по паролю</h2>
+        <h2>${pycTrack ? 'Олимпиадный курс' : 'Курс «Программирование для ЕГЭ»'} — по паролю</h2>
         <p>${esc(msg || 'Учитель ещё не открыл курс. Как только откроет — здесь появится поле для пароля.')}</p></div></div>`;
       return;
     }
     trainerEl.innerHTML = `<div class="course"><div class="crs-lock">
       <div class="crs-lock-ic">🐍</div>
-      <h2>Курс «Программирование для ЕГЭ» — по паролю</h2>
+      <h2>${pycTrack ? 'Олимпиадный курс' : 'Курс «Программирование для ЕГЭ»'} — по паролю</h2>
       <p>Пароль выдаёт учитель. Ввести его нужно один раз — дальше курс будет открыт на любом устройстве.</p>
       <form class="login-form crs-lock-form" id="pycPwForm" autocomplete="off">
         <input class="inp" id="pycPw" type="password" maxlength="200" placeholder="Пароль курса" autocomplete="off" required>
@@ -71,15 +73,16 @@
   }
 
   /** План курса: модули по группам, у каждого — лестница уровней. */
-  async function openPyc() {
+  async function openPyc(track = '') {
     if (!pycEnter()) return;
     const request = ++pycLevelRequest, current = learningSessionGuard();
-    navPush({ v: 'pyc' });
+    pycTrack = track;
+    navPush({ v: 'pyc', m: track });
     PYC_L = null; PYC_FOCUS = null; appState.DECK = null;
     try { await pycLoad(); } catch (e) { if (!current() || request !== pycLevelRequest) return; if (e.status !== 401) netError(e); return; }
     if (!current() || request !== pycLevelRequest || !appState.courseShown || appState.pageKind !== 'pyc') return;
-    if (!PYC.access) { pycLock(); return; }
-    const mods = PYC.modules;
+    if (!PYC.access) { pycLock('', () => openPyc(track)); return; }
+    const mods = pycModules(track), olympiad = track && mods[0];
     const all = mods.reduce((a, m) => a + pycModTotal(m), 0), done = mods.reduce((a, m) => a + pycModDone(m), 0);
     // «Продолжить»: первый модуль с нерешёнными задачами в открытом уровне (сначала тот, где уже начали)
     let cont = null;
@@ -88,7 +91,7 @@
       if (li >= 0 && (!cont || (pycModDone(m) > 0 && !pycModDone(cont.m)))) cont = { m, li };
       if (cont && pycModDone(cont.m) > 0) break;
     }
-    const remembered = learningMemory().pyc;
+    const remembered = learningMemory()[track || 'pyc'];
     const rm = remembered && mods.find(m => m.id === remembered.m);
     if (rm) {
       const taskLevel = rm.levels.findIndex(lv => lv.tasks.includes(remembered.task));
@@ -108,13 +111,13 @@
         }).join('')}</div>
         <i class="xp-bar"><b style="width:${t ? pct(d / t) : 0}%"></b></i></div>`;
     };
-    const groups = [['base', 'Старт: язык Python', 'Если программируете впервые — начните отсюда'],
+    const groups = olympiad ? [['olympiad', 'Уроки курса', '']] : [['base', 'Старт: язык Python', 'Если программируете впервые — начните отсюда'],
       ['ege', 'Задания ЕГЭ', 'Короткие разборы и практика по темам утверждённой демоверсии ЕГЭ-2027'],
       ['extra', 'Дополнительная практика', 'Архивные форматы: полезны для программирования, но не заменяют актуальную тему экзамена']];
     $('#scopeInfo').innerHTML = `<span class="scope-title">Программирование</span><span class="scope-stats">${done} из ${all} задач</span>`;
     trainerEl.innerHTML = `<div class="course pyc">
-      <div class="crs-hero pyc-hero"><div><h2>Программирование для ЕГЭ</h2>
-        <p>Python от первой строчки до сложных номеров: теория с примерами, которые можно запустить, и задачи с проверкой ответа.</p></div>
+      <div class="crs-hero pyc-hero"><div><h2>${esc(olympiad?.title || 'Программирование для ЕГЭ')}</h2>
+        <p>${esc(olympiad?.sub || 'Python от первой строчки до сложных номеров: теория с примерами, которые можно запустить, и задачи с проверкой ответа.')}</p></div>
         <div class="crs-prog"><b>${done}</b><span>из ${all} задач решено</span><i class="xp-bar"><b style="width:${all ? pct(done / all) : 0}%"></b></i></div></div>
       ${learningFormat}
       ${cont ? `<button type="button" class="crs-continue" data-pyc-lv="${cont.m.id}:${cont.li}"><span>▶</span><span>
@@ -136,6 +139,7 @@
     const request = ++pycLevelRequest, current = learningSessionGuard();
     const gradedTask = keepScroll && task ? trainerEl.querySelector(`[data-pyc-task="${CSS.escape(task)}"]`) : null;
     const active = () => (!gradedTask || gradedTask.isConnected) && current() && request === pycLevelRequest && appState.courseShown && appState.pageKind === 'pyc';
+    pycTrack = ['m40', 'm41'].includes(mid) ? mid : '';
     navPush({ v: 'pycl', m: mid, l: li });
     let d;
     try {
@@ -146,7 +150,7 @@
     } catch (e) {
       if (!active()) return;
       if (e.status === 403) {
-        if (PYC && PYC.access) { toast(e.message, 4000); return openPyc(); }
+        if (PYC && PYC.access) { toast(e.message, 4000); return openPyc(pycTrack); }
         pycLock('', () => openPycLevel(mid, li, keepScroll, task, edge));
         return;
       }
@@ -158,7 +162,7 @@
     const revised = mid === 'm33' || mid === 'm26' || (mid === 'm24' && li === 3);
     const key = `pyc:${mid}:${li}${revised ? ':v2' : ''}`;
     const saved = readJSON(codeKey('reader:' + key));
-    const legacy = learningMemory().pyc, legacySlide = learningSlide(key);
+    const legacy = learningMemory()[pycTrack || 'pyc'], legacySlide = learningSlide(key);
     const oldTask = legacy?.m === mid && legacy.l === li && !legacySlide ? legacy.task : null;
     const selected = task || (saved ? saved.task : oldTask);
     const ti = lv.tasks.findIndex(t => t.id === selected);
@@ -175,7 +179,7 @@
     index = Math.max(0, Math.min(index, total - 1));
     const slide = slides[index], task = tasks[index - slides.length];
     const y = window.scrollY, reader = d.reader;
-    const mods = PYC.modules, mi = mods.findIndex(m => m.id === mid), m = mods[mi];
+    const mods = pycModules(pycTrack), mi = mods.findIndex(m => m.id === mid), m = mods[mi];
     const done = tasks.filter(t => t.ok).length;
     PYC_FOCUS = task?.id || null;
     appState.DECK = slide ? { n: reader.key, label: `${pycLabel(d)} · уровень ${li + 1}`, pyc: true, slides } : null;
@@ -185,7 +189,7 @@
     }
     const position = {slide: slide ? index : null, task: PYC_FOCUS};
     writeJSON(codeKey('reader:' + reader.key), {...position, seen: [...reader.seen]});
-    learningMemory({pyc: {m: mid, l: li, ...position, readerTarget: `${d.title} · ${lv.title}`}});
+    learningMemory({[pycTrack || 'pyc']: {m: mid, l: li, ...position, readerTarget: `${d.title} · ${lv.title}`}});
 
     const groups = mods.map(mod => ({
       title: mod.title,
@@ -223,7 +227,7 @@
     const material = slide ? courseSlidePanel(slides, index) : task ? pycTaskHtml(task, index - slides.length) : '';
     $('#scopeInfo').innerHTML = `<span class="scope-title">Программирование · ${esc(pycLabel(d))}</span><span class="scope-stats">уровень ${li + 1} из ${d.levels}</span>`;
     trainerEl.innerHTML = courseReader({
-      courseTitle: 'Программирование для ЕГЭ', progressLabel: `Решено ${solved} из ${count} задач`,
+      courseTitle: pycTrack ? m.title : 'Программирование для ЕГЭ', progressLabel: `Решено ${solved} из ${count} задач`,
       progressPercent: count ? pct(solved / count) : 0, groups, lessonTitle: lv.title, lessonMeta: d.title,
       steps, index, body: goal + material + unlocking + workshopLink, previous, next, backAttrs: 'data-pyc-home',
     });
@@ -375,7 +379,7 @@
     }
     const tests = e.target.closest('[data-pyc-tests]');
     if (tests) { pycTestCode(tests.dataset.pycTests, tests); return; }
-    if (e.target.closest('[data-pyc-home]')) { openPyc(); return; }
+    if (e.target.closest('[data-pyc-home]')) { openPyc(pycTrack); return; }
     const py = e.target.closest('[data-pyc-py]');
     if (py) { pycOpenPy(py.dataset.pycPy); return; }
     const sol = e.target.closest('[data-pyc-sol]');
@@ -405,8 +409,8 @@
     if (appState.pageKind === 'ardgate' && changed.arduino) openArdGate();
     if (appState.pageKind === 'pyc' && (changed.python || pythonSettings)) {
       if (!appState.PYC_OK) {
-        if (changed.python) { ++pycLevelRequest; PYC_L = null; pycStopTests(); pycLock(); }
-      } else if (!PYC_L || changed.python) openPyc();
+        if (changed.python) { ++pycLevelRequest; PYC_L = null; pycStopTests(); pycLock('', () => openPyc(pycTrack)); }
+      } else if (!PYC_L || changed.python) openPyc(pycTrack);
     }
   }
 

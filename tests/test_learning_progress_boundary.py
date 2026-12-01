@@ -60,7 +60,7 @@ class LearningProgressBoundaryTest(unittest.TestCase):
             fixtures.ServerTest.setUpClass()
         cls.client = fixtures.ServerTest()
         (fixtures.ServerTest.tmp / 'pycourse').mkdir()
-        for name in ('index.json', 'm01.json'):
+        for name in ('index.json', 'm01.json', 'm40.json', 'm41.json'):
             (fixtures.ServerTest.tmp / 'pycourse' / name).write_bytes((ROOT / 'pycourse' / name).read_bytes())
 
     @classmethod
@@ -96,6 +96,27 @@ class LearningProgressBoundaryTest(unittest.TestCase):
         row = self.db.q('SELECT * FROM ' + table + ' WHERE student_id=?',
                         (self.sid if sid is None else sid,), one=True)
         return dict(row) if row else None
+
+    def test_olympiad_tracks_have_independent_accessible_levels_and_counters(self):
+        path = '/api/learning/directory?group=courses'
+        self.assertEqual(self.req('/api/pyc/level?m=m41&l=0')[0], 403)
+        self.unlock('pyc')
+        cards = self.req(path)[1]['entries']
+        self.assertEqual((cards['m40']['total'], cards['m41']['total']), (14, 16))
+        original_total = cards['python']['total']
+        self.assertEqual(self.req('/api/pyc/level?m=m40&l=1')[0], 403)
+        level = self.req('/api/pyc/level?m=m40&l=0')[1]['level']
+        self.assertNotIn('output', level['tasks'][1]['practice']['cases'][1])
+        self.assertTrue(self.req('/api/pyc/check', {'task': 'm40.pairs', 'answer': '380'})[1]['ok'])
+        result = self.req('/api/pyc/check', {'task': 'm40.balance', 'outputs': ['4','4','0','0','999999999'],
+                                             'code': 'l,r,d=map(int,input().split()); print(max(0,abs(l-r)-d))'})
+        self.assertTrue(result[1]['ok'], result)
+        self.assertEqual(self.req('/api/pyc/level?m=m40&l=1')[0], 200)
+        self.assertEqual(self.req('/api/pyc/level?m=m41&l=1')[0], 403)
+        cards = self.req(path)[1]['entries']
+        self.assertEqual((cards['python']['done'], cards['python']['total']), (0, original_total))
+        self.assertEqual((cards['m40']['done'], cards['m40']['target']['l']), (2, 1))
+        self.assertEqual((cards['m41']['done'], cards['m41']['started']), (0, False))
 
     def test_expanded_lessons_keep_old_positions_and_use_current_totals(self):
         self.unlock('course')

@@ -292,6 +292,18 @@ const ready = boot().then(() => self.postMessage({ type: 'ready', version: pyodi
     self.postMessage({ type: 'sandbox-error' });
   });
 
+// A byte callback preserves a final line without a newline and Unicode across writes.
+function pythonOutput(sink) {
+  const decoder = new TextDecoder();
+  return {
+    write(bytes) {
+      sink.write(decoder.decode(bytes, {stream: true}));
+      return bytes.length;
+    },
+    finish() { sink.write(decoder.decode()); },
+  };
+}
+
 function chunker(type) {
   let buf = '', size = 0, cut = false;
   const flush = () => { if (buf) { self.postMessage({ type, text: buf }); buf = ''; } };
@@ -314,8 +326,9 @@ self.onmessage = async ev => {
   if (!pyodide || broken) return;
   const t0 = performance.now();
   const out = chunker('out'), err = chunker('err');
-  pyodide.setStdout({ batched: s => out.write(s + '\n') });
-  pyodide.setStderr({ batched: s => err.write(s + '\n') });
+  const stdout = pythonOutput(out), stderr = pythonOutput(err);
+  pyodide.setStdout({write: stdout.write});
+  pyodide.setStderr({write: stderr.write});
   const lines = String(msg.stdin || '').split('\n');
   let li = 0;
   pyodide.setStdin({ stdin: () => (li < lines.length ? lines[li++] : undefined), autoEOF: true });
@@ -352,6 +365,11 @@ self.onmessage = async ev => {
     const i = text.indexOf('File "solution.py"');
     err.write(i >= 0 ? 'Traceback (most recent call last):\n  ' + text.slice(i) : text + '\n');
   }
+  // The interpreter stays alive between submissions, so explicitly finish its buffered output.
+  try { pyodide.runPython("import sys; sys.__stdout__.flush(); sys.__stderr__.flush()"); }
+  catch (_) { /* A pupil program can close the standard streams. */ }
+  stdout.finish();
+  stderr.finish();
   out.flush();
   err.flush();
   try {

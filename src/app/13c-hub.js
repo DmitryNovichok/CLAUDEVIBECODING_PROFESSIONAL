@@ -111,9 +111,15 @@
 
   // ------------------------------------------------------------ разделы
   const HUB_LEARNING_GROUPS = {
-    courses: { name: 'Курсы', icon: 'course', sub: 'ЕГЭ по информатике и программирование на Python', entries: [
+    courses: { name: 'Курсы', icon: 'course', sub: 'ЕГЭ, Python и подготовка к ВсОШ', entries: [
       { key: 'course', icon: 'course', name: 'Курс ЕГЭ', sub: 'Теория и практика по номерам экзамена.', metric: 'Тем просмотрено до конца', location: 'Тема курса', start: 'Начать урок', resume: t => openLesson(t.n, t.slide ? t.slide - 1 : undefined), access: () => COURSE_OK, go: openCourse },
       { key: 'python', icon: 'python', name: 'Курс Python', sub: 'Короткие уроки и задачи с проверкой кода.', metric: 'Задач решено', location: 'Уровень', start: 'Начать уровень', resume: (t, started) => openPycLevel(t.m, t.l, false, started ? t.task : undefined), access: () => PYC_OK, go: openPyc },
+      ...[
+        ['m40', 'duel', 'Олимпиадное программирование · ВсОШ', 'Алгоритмы, графы и динамика. Практика на Python и разборы на C++17.'],
+        ['m41', 'models', 'Искусственный интеллект · ВсОШ', 'Данные, метрики, обучение моделей и прогнозы на Python.'],
+      ].map(([key, icon, name, sub]) => ({key, icon, name, sub, metric: 'Задач решено', location: 'Урок', start: 'Начать урок',
+        access: () => PYC_OK, go: () => openPyc(key),
+        resume: (t, started) => openPycLevel(key, t.l, false, started ? t.task : undefined)})),
     ] },
     labs: { name: 'Лаборатории', icon: 'lab', sub: 'Модели ЕГЭ, пошаговый Python и Arduino', entries: [
       { key: 'tasks', icon: 'models', name: 'Модели заданий ЕГЭ', sub: 'Меняй параметры и проверяй свои прогнозы.', metric: 'Моделей с верным прогнозом', start: 'Открыть модель', resume: t => openLab('tasks', null, t.id), access: () => LAB_OK, go: () => openLab('tasks') },
@@ -162,13 +168,14 @@
     }
     // The server can resume graded work on another device. This browser also knows
     // the exact reading position, including theory with no submitted exercise.
-    if (entry.key === 'course' || entry.key === 'python') {
+    if (pageKind === 'courses') {
       const saved = readJSON(codeKey('learning-position'));
+      const position = saved?.[entry.key === 'python' ? 'pyc' : entry.key];
       if (entry.key === 'course' && COURSE.some(group => group.lessons.includes(saved?.course))) {
         const n = saved.course;
         progress = { ...progress, started: true, target: { n, title: `№${numLabel(n)} · ${NUM_TOPIC[n]}` } };
-      } else if (entry.key === 'python' && saved?.pyc?.readerTarget && Number.isInteger(saved.pyc.l)) {
-        const { m, l, readerTarget: title } = saved.pyc;
+      } else if (entry.key !== 'course' && position?.readerTarget && Number.isInteger(position.l)) {
+        const { m, l, readerTarget: title } = position;
         progress = { ...progress, started: true, target: { m, l, title } };
       }
     }

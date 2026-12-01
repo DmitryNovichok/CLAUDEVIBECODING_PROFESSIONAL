@@ -24,6 +24,44 @@ async function openEntry(page, group, entry) {
   await page.locator('[data-learning-entry="' + entry + '"]').click();
 }
 
+test('olympiad courses retain separate plans, source links and reading positions', async ({page, context}) => {
+  const pupil = await registerPupil(context, 'Олимпиадный Поток');
+  await seedBrowser(context, fixture, 'pupil', pupil);
+  await post(context, '/api/pyc/unlock', {password: 'fixture-only-pyc-password'});
+  for (const [id, title, source] of [
+    ['m40', 'Олимпиадное программирование · ВсОШ', 'tasks.olimpiada.ru'],
+    ['m41', 'Искусственный интеллект · ВсОШ', 'contest.yandex.com'],
+  ]) {
+    await page.goto(fixture.origin);
+    await openEntry(page, 'courses', id);
+    await expect(page.getByRole('heading', {name: title, exact: true})).toBeVisible();
+    await expect(page.locator('.pyc-mod')).toHaveCount(1);
+    await page.locator('.pyc-step[data-pyc-lv="' + id + ':0"]').click();
+    const body = page.locator('.course-reader-body');
+    await expect(body.locator('a[href*="' + source + '"]')).toBeVisible();
+    await page.locator('[data-reader-next]').click();
+    await expect(page.locator('.course-reader-steps [aria-current="step"]')).toHaveAttribute('data-pyc-reader', '1');
+    const exercise = require('../../pycourse/' + id + '.json').levels[0].tasks[1];
+    await page.locator('[data-pyc-focus="' + exercise.id + '"]').click();
+    await body.locator('[data-pyc-py]').click();
+    await page.locator('#pyCode').fill(exercise.sol);
+    await page.locator('#pycDockTests').click();
+    await expect(page.locator('#pycDockStatus')).toContainText('Задача зачтена', {timeout: 30000});
+    await page.locator('#pycDockBack').click();
+    await page.locator('.course-reader-steps [data-pyc-reader="1"]').click();
+    await page.locator('[data-pyc-home]').click();
+    await expect(page.getByRole('heading', {name: title, exact: true})).toBeVisible();
+  }
+  await page.goto(fixture.origin);
+  await page.locator('[data-tile-key="courses"]').click();
+  await expect(page.locator('[data-learning-resume="m41"]')).toContainText('Продолжить');
+  await page.locator('[data-learning-resume="m40"]').click();
+  await expect(page.locator('.course-reader-body')).toContainText('Недостающее до порога');
+  await page.goto(fixture.origin);
+  await openEntry(page, 'courses', 'python');
+  await expect(page.locator('[data-pyc-lv="m40:0"], [data-pyc-lv="m41:0"]')).toHaveCount(0);
+});
+
 test('a pupil reads one step at a time, resumes theory and enters practice at 320px', async ({page, context}) => {
   const pupil = await registerPupil(context, 'Читаю По Шагам');
   await seedBrowser(context, fixture, 'pupil', pupil);
@@ -424,7 +462,7 @@ for (const width of [375, 1366]) {
     await post(context, '/api/course/unlock', {password: 'fixture-only-course-password'});
     await page.goto(fixture.origin + '/');
     for (const [group, title, entries] of [
-      ['courses', 'Курсы', ['course', 'python']],
+      ['courses', 'Курсы', ['course', 'python', 'm40', 'm41']],
       ['labs', 'Лаборатории', ['tasks', 'code', 'bugs', 'arduino']],
     ]) {
       const tile = page.locator('[data-tile-key="' + group + '"]');
@@ -453,8 +491,8 @@ for (const width of [375, 1366]) {
       await expect(buttons.first()).toBeFocused();
       await expect(buttons.first()).toHaveCSS('outline-style', 'solid');
       const locked = group === 'labs' ? 'arduino' : 'python';
-      await expect(page.locator('.learning-summary')).toHaveText(group === 'labs' ? 'Доступно 3 из 4' : 'Доступно 1 из 2');
-      await expect(page.locator('.learning-availability:visible')).toHaveCount(1);
+      await expect(page.locator('.learning-summary')).toHaveText(group === 'labs' ? 'Доступно 3 из 4' : 'Доступно 1 из 4');
+      await expect(page.locator('.learning-availability:visible')).toHaveCount(group === 'labs' ? 1 : 3);
       await expect(page.locator('[data-learning-entry="' + locked + '"]')).toHaveAccessibleDescription(/Доступ у учителя/);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (group === 'labs') {

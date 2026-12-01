@@ -137,7 +137,7 @@
   function openCourse() { return openLearningSection('openCourse', [], { v: 'course' }, null, 'Курс ЕГЭ'); }
   function openLesson(n, slide) { return openLearningSection('openLesson', [n, slide], { v: 'lesson', n }, null, 'Курс ЕГЭ'); }
   function openCourseSet(id) { return openLearningSection('openCourseSet', [id], { v: 'set', id }, null, 'Подборка курса'); }
-  function openPyc() { return openLearningSection('openPyc', [], { v: 'pyc' }, 'pyc', 'Курс Python'); }
+  function openPyc(track = '') { return openLearningSection('openPyc', [track], { v: 'pyc', m: track }, 'pyc', 'Курс Python'); }
   function openPycLevel(mid, li, keepScroll, task) { return openLearningSection('openPycLevel', [mid, li, keepScroll, task], { v: 'pycl', m: mid, l: li }, 'pyc', 'Курс Python'); }
   function openLab(view = '', context, target) {
     if (view === 'arduino') return openArdGate();
