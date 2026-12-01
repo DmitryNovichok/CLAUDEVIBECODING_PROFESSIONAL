@@ -24,6 +24,82 @@ async function openEntry(page, group, entry) {
   await page.locator('[data-learning-entry="' + entry + '"]').click();
 }
 
+test('a pupil reads one step at a time, resumes theory and enters practice at 320px', async ({page, context}) => {
+  const pupil = await registerPupil(context, 'Читаю По Шагам');
+  await seedBrowser(context, fixture, 'pupil', pupil);
+  await post(context, '/api/course/unlock', {password: 'fixture-only-course-password'});
+  await post(context, '/api/pyc/unlock', {password: 'fixture-only-pyc-password'});
+  await page.setViewportSize({width: 320, height: 800});
+  const reader = page.locator('.course-reader');
+  const body = reader.locator('.course-reader-body');
+  const steps = reader.locator('.course-reader-steps');
+  const outline = reader.locator('.course-reader-outline');
+  const contents = reader.locator('[data-reader-outline-toggle]');
+  const checkWidth = () => expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+  await page.goto(fixture.origin);
+  await openEntry(page, 'courses', 'course');
+  await page.locator('.crs-lesson[data-lesson="5"]').click();
+  await expect(body.locator('.crs-stage')).not.toBeEmpty();
+  await expect(body.locator('.course-practice-step')).toHaveCount(0);
+  await expect(contents).toHaveAttribute('aria-expanded', 'false');
+  await contents.press('Enter');
+  await expect(outline.locator('[data-lesson="5"]')).toHaveAttribute('aria-current', 'page');
+  await contents.press('Enter');
+  await reader.locator('[data-reader-next]').press('Enter');
+  await expect(steps.locator('[aria-current="step"]')).toHaveAttribute('data-slide', '1');
+  await checkWidth();
+  await steps.locator('[data-ege-practice="warm"]').click();
+  await expect(body.locator('.crs-stage')).toHaveCount(0);
+  await expect(body.locator('[data-course-set]')).toBeVisible();
+  await checkWidth();
+  await body.locator('[data-set-task]').click();
+  await expect(page.locator('#cond')).toContainText('Пять');
+  await page.goBack();
+  await expect(body.locator('.course-practice-step')).toBeVisible();
+
+  await page.locator('#hubBack').click();
+  await openEntry(page, 'courses', 'python');
+  await page.locator('[data-pyc-lv="m01:0"]').first().click();
+  const level = require('../../pycourse/m01.json').levels[0];
+  await expect(body).toContainText(level.slides[0].h);
+  await expect(body.locator('.pyc-task')).toHaveCount(0);
+  await reader.locator('[data-reader-next]').press('Enter');
+  await expect(body).toContainText(level.slides[1].h);
+  await page.goto(fixture.origin);
+  await openEntry(page, 'courses', 'python');
+  await page.locator('[data-pyc-lv="m01:0"]').first().click();
+  await expect(body).toContainText(level.slides[1].h);
+  await checkWidth();
+  await contents.click();
+  await expect(outline.locator('[data-pyc-lv="m01:1"]')).toBeDisabled();
+  await contents.click();
+  await steps.locator('[data-pyc-focus="m01.print_sum"]').click();
+  await expect(body.locator('.pyc-task')).toHaveCount(1);
+  await expect(body.locator('.crs-stage')).toHaveCount(0);
+  const progress = async () => (await (await context.request.get(fixture.origin + '/api/pyc')).json()).progress;
+  expect((await progress())['m01.print_sum']?.ok).toBeFalsy();
+  await body.locator('.pyc-ans').fill('10');
+  await body.locator('.pyc-form button').click();
+  await expect(body.locator('.pyc-task')).toHaveClass(/\bok\b/);
+  expect((await progress())['m01.print_sum'].ok).toBe(1);
+  await checkWidth();
+
+  await page.locator('#avaBtn').click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#logoutBtn').click();
+  await expect(page.locator('#loginModal')).toBeVisible();
+  const other = await registerPupil(context, 'Читаю Сначала');
+  expect(other.sid).not.toBe(pupil.sid);
+  await seedBrowser(context, fixture, 'pupil', other);
+  await post(context, '/api/pyc/unlock', {password: 'fixture-only-pyc-password'});
+  await page.goto(fixture.origin);
+  await openEntry(page, 'courses', 'python');
+  await page.locator('[data-pyc-lv="m01:0"]').first().click();
+  await expect(body).toContainText(level.slides[0].h);
+  expect((await progress())['m01.print_sum']?.ok).toBeFalsy();
+});
+
 for (const [exam, mid, student] of [[24, 'm33', 'Вводный Регуляр'], [26, 'm26', 'Вводный Алгоритм']]) {
   test('ЕГЭ №' + exam + ' opens a theory chapter and its programming workshop', async ({page, context}) => {
     const pupil = await registerPupil(context, student);
@@ -44,11 +120,13 @@ for (const [exam, mid, student] of [[24, 'm33', 'Вводный Регуляр']
     const chapterIndex = Number(await chapters.inputValue());
     await expect(page.locator('.crs-stage')).toContainText(lesson.slides[chapterIndex].h);
     await page.locator('[data-pyc-lv="' + mid + ':0"]').click();
-    await expect(page.locator('[data-pyc-task^="' + mid + '."]').first()).toBeVisible();
+    await page.locator('[data-pyc-focus]').first().click();
+    await expect(page.locator('[data-pyc-task^="' + mid + '."]')).toBeVisible();
     await page.goBack();
     await expect(chapters).toHaveValue(String(chapterIndex));
     if (exam === 26) {
       await page.locator('[data-pyc-lv="m35:0"]').click();
+      await page.locator('[data-pyc-focus="m35.order"]').click();
       await expect(page.locator('[data-pyc-task="m35.order"]')).toBeVisible();
     }
   });
@@ -66,6 +144,7 @@ test('lesson practice keeps the programming course password gate', async ({page,
   expect((await context.request.get(fixture.origin + '/api/pyc/level?m=m33&l=0')).status()).toBe(403);
   await page.locator('#pycPw').fill('fixture-only-pyc-password');
   await page.locator('#pycPw').press('Enter');
+  await page.locator('[data-pyc-focus="m33.literal"]').click();
   await expect(page.locator('[data-pyc-task="m33.literal"]')).toBeVisible();
   await page.goBack();
   await expect(page.locator('[data-course-chapter]')).toBeVisible();
@@ -78,7 +157,8 @@ test('№24 starts with literal spans and reaches the independent expression fil
   await page.goto(fixture.origin + '/');
   await openEntry(page, 'courses', 'python');
   await page.locator('[data-pyc-lv="m24:0"]').first().click();
-  await page.locator('.course.lesson [data-pyc-lv="m33:0"]').click();
+  await page.getByRole('button', {name: 'Открыть тренажёр регулярных выражений'}).click();
+  await page.locator('[data-pyc-focus="m33.literal"]').click();
   const form = page.locator('[data-pyc-regex="m33.literal"]');
   const input = form.locator('[data-re-pattern]');
   const result = form.locator('.pyc-msg');
@@ -173,6 +253,7 @@ test('№26 opens the next level after reading a file and tracing the disk by ha
   await openEntry(page, 'courses', 'python');
   await expect(page.locator('[data-pyc-lv="m26:1"]').first()).toBeDisabled();
   await page.locator('[data-pyc-lv="m26:0"]').first().click();
+  await page.locator('[data-pyc-focus="m26.read_sizes"]').click();
   const first = page.locator('[data-pyc-task="m26.read_sizes"]');
   await first.locator('[data-pyc-py]').click();
   // A memorized answer must fail the next input. A general solution then unlocks one credit.
@@ -195,6 +276,7 @@ test('№26 opens the next level after reading a file and tracing the disk by ha
   }
   await expect(page.locator('[data-pyc-task="m26.pack_trace"]')).toHaveClass(/\bok\b/);
   await page.locator('[data-pyc-lv="m26:1"]').first().click();
+  await page.locator('[data-pyc-focus="m26.rank_order"]').click();
   await expect(page.locator('[data-pyc-task="m26.rank_order"]')).toBeVisible();
 });
 
@@ -213,7 +295,7 @@ for (const [exam, mid, name] of [[25, 'm34', 'Делители Практику�
     for (const [levelIndex, level] of module.levels.entries()) {
       if (levelIndex) await page.locator('[data-pyc-lv="' + mid + ':' + levelIndex + '"]').first().click();
       for (const [taskIndex, t] of level.tasks.entries()) {
-        if (taskIndex) await page.locator('[data-pyc-focus="' + t.id + '"]').click();
+        await page.locator('[data-pyc-focus="' + t.id + '"]').click();
         const task = page.locator('[data-pyc-task="' + t.id + '"]');
         await expect(task).toBeVisible();
         if (t.worksheet) {

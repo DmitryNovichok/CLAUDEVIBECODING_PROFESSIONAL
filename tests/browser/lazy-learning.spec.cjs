@@ -49,6 +49,7 @@ test('real course and Python level retain slides, editor drafts and lab return c
   await page.goForward();await expect(page.locator('.crs-count')).toHaveText(slide);
   await page.locator('#hubBack').click();await openLearningEntry(page, 'courses', 'python');
   await page.locator('[data-pyc-lv="m01:0"]').first().click();
+  await page.locator('[data-pyc-focus]').first().click();
   await expect(page.locator('.pyc-task')).toBeVisible();
   await page.locator('[data-pyc-py]').first().click();await expect(page.locator('#pyCode')).toBeEditable();
   await page.locator('#pyCode').fill('print("draft stays in this pupil session")');
