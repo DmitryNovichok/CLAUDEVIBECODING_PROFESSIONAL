@@ -8538,8 +8538,15 @@
   setInterval(() => {
     const els = document.querySelectorAll('[data-auc]');
     els.forEach(el => { el.textContent = aucLeft(+el.dataset.auc); });
-    if (GF && !$('#forecastModal').hidden && [...els].some(el => +el.dataset.auc < Date.now() / 1000 - 3) && !aucReload) {
-      aucReload = setTimeout(() => { aucReload = 0; openGifts(undefined, (gfSheet || {}).k === 'mine' ? gfSheet.id : undefined, gfTab); }, 2500);
+    if (!GF || aucReload || gfSel || $('#forecastModal').hidden) return;
+    const sheet = gfSheet, timers = sheet ? document.querySelectorAll('#forecastBody .bx-sheet [data-auc]') : els;
+    const expired = [...timers].find(el => +el.dataset.auc < Date.now() / 1000 - 3);
+    if (expired) {
+      aucReload = setTimeout(async () => {
+        try {
+          if (gfSheet === sheet && expired.isConnected) await refreshGiftList(false, sheet);
+        } finally { aucReload = 0; }
+      }, 2500);
     }
   }, 1000);
   let aucReload = 0;
@@ -8594,6 +8601,21 @@
   let gfFind = '';                        // поиск одноклассника в шторке «Купить» (список длинный — выпадающий не листается)
   const PH = {};                          // графики цены подарков: gift → { pts, at } (с сервера, на 5 минут)
   let marketHistory = new Map();
+  let marketCursors = [];                 // Курсоры посещённых страниц, начиная со второй.
+  let marketPage = null;                  // Первая страница всегда лежит в GF.market.
+  let marketRequest = 0;                  // Запоздалый ответ не должен менять уже открытую вкладку.
+  const marketView = G => marketPage || G;
+  const marketBadge = G => {
+    const offers = G.market.filter(x => !x.mine).length;
+    return G.market_next ? offers + '+' : offers;
+  };
+  const fetchMarketPage = cursors => cursors.length
+    ? api('gifts?market_after=' + encodeURIComponent(cursors[cursors.length - 1])) : null;
+
+  function selectMarketPage(cursors, page) {
+    marketPage = page && page.market.length ? page : null;
+    marketCursors = marketPage ? cursors : [];
+  }
   const num = v => (typeof v === 'bigint' ? v : Number(v || 0)).toLocaleString('ru-RU');
   const gfTile = (g, s = 52, extra = '') => `<span class="bx-t s${s}">${g.uniq ? uniqTile(g, extra) : g.img
     ? `<span class="ug plain img r-${g.rar.k} ${extra}"><span class="ug-ic">${giftImg(g.img)}</span></span>`
@@ -8609,7 +8631,15 @@
 
   async function openGifts(to, open, tab) {
     if (!SERVER) return;
-    try { GF = await api('gifts'); } catch (e) { if (e.status !== 401) toast(e.message || 'Не получилось открыть подарки'); return; }
+    const wasOpen = !$('#forecastModal').hidden && !!$('#forecastBody .bx');
+    const cursors = wasOpen && tab === 'market' && gfTab === 'market' ? marketCursors : [];
+    const request = ++marketRequest;
+    try {
+      const [current, page] = await Promise.all([api('gifts'), fetchMarketPage(cursors)]);
+      if (request !== marketRequest || (wasOpen && ($('#forecastModal').hidden || !$('#forecastBody .bx')))) return;
+      GF = current;
+      selectMarketPage(cursors, page);
+    } catch (e) { if (request === marketRequest && e.status !== 401) toast(e.message || 'Не получилось открыть подарки'); return; }
     marketHistory = new Map();
     if (to !== undefined) { gfTo = to && gfMate(to) ? String(to) : ''; if (gfTo) gfTab = 'shop'; }
     gfSheet = open ? { k: 'mine', id: open } : null;
@@ -8625,23 +8655,68 @@
       m.scrollTop = 0;
       requestAnimationFrame(() => { m.scrollTop = 0; });
     }
+    return true;
   }
-  let refreshingGifts = false;
-  async function refreshGiftList() {
-    const model = GF, tab = gfTab;
-    const visible = () => !document.hidden && !$('#forecastModal').hidden && $('#forecastBody .bx') && !gfSheet && !gfSel;
-    if (refreshingGifts || !model || !['mine', 'market'].includes(tab) || !visible()) return;
+  async function turnMarketPage(button) {
+    const forward = button.dataset.bxMarketPage === 'next';
+    const cursor = marketView(GF).market_next;
+    if (forward ? !cursor : !marketCursors.length) return;
+    const cursors = forward ? [...marketCursors, cursor] : marketCursors.slice(0, -1);
+    const request = ++marketRequest;
+    button.disabled = true;
+    try {
+      const page = await fetchMarketPage(cursors);
+      // Лоты на последней странице могли закончиться с момента показа «Дальше».
+      const first = !page || !page.market.length ? await api('gifts') : null;
+      if (request !== marketRequest || gfTab !== 'market' || gfSheet || $('#forecastModal').hidden || !$('#forecastBody .bx')) return;
+      if (first) GF = first;
+      selectMarketPage(cursors, page);
+      renderGifts();
+      $('#forecastModal').scrollTop = 0;
+    } catch (e) { if (request === marketRequest && e.status !== 401) toast(e.message || 'Не получилось загрузить лоты'); }
+    finally { button.disabled = false; }
+  }
+  let refreshingGifts = false, giftRefreshPending = false;
+  async function refreshGiftList(live = false, expiredSheet = null) {
+    const model = GF, tab = gfTab, cursors = marketCursors, request = marketRequest;
+    const listTab = tab === 'market' || tab === 'mine';
+    const visible = () => !document.hidden && !$('#forecastModal').hidden && $('#forecastBody .bx') && gfSheet === expiredSheet && !gfSel;
+    if (!model || (!listTab && !live && !expiredSheet) || !visible()) return;
+    if (refreshingGifts) {
+      if (live) giftRefreshPending = true;
+      return;
+    }
     refreshingGifts = true;
     try {
-      const current = await api('gifts');
-      if (GF !== model || tab !== gfTab || !visible()) return;
-      const changed = JSON.stringify(model[tab]) !== JSON.stringify(current[tab]) || model.coins !== current.coins ||
+      const [current, page] = await Promise.all([api('gifts'), fetchMarketPage(cursors)]);
+      if (request !== marketRequest || GF !== model || cursors !== marketCursors || tab !== gfTab || !visible()) return;
+      const previous = tab === 'market' ? marketView(model) : model;
+      selectMarketPage(cursors, page);
+      const next = tab === 'market' ? marketView(current) : current;
+      const changed = expiredSheet || !listTab || JSON.stringify(previous[tab]) !== JSON.stringify(next[tab]) || previous.market_next !== next.market_next ||
+        cursors.length !== marketCursors.length || marketBadge(model) !== marketBadge(current) || model.coins !== current.coins ||
         JSON.stringify(model.value) !== JSON.stringify(current.value) || JSON.stringify(model.market_index) !== JSON.stringify(current.market_index);
       GF = current;
       marketHistory = new Map();
-      if (changed) renderGifts();
+      if (changed) {
+        const input = expiredSheet && $('#bidAmt');
+        const focused = input && document.activeElement === input;
+        const draft = input && (focused || input.value !== input.defaultValue) ? input.value : null;
+        if (expiredSheet && expiredSheet.k === 'mk' && !marketView(current).market.some(x => x.id === expiredSheet.id)) gfSheet = null;
+        renderGifts();
+        // При продлении тех же торгов оставляем введённую за время запроса ставку.
+        const updated = draft !== null && gfSheet === expiredSheet && $('#bidAmt');
+        if (updated) {
+          updated.value = draft;
+          if (focused) updated.focus({preventScroll:true});
+        }
+      }
+      if (tab === 'forbes') loadForbes();
     } catch (_) { /* keep the last successful view until the next refresh */ }
-    finally { refreshingGifts = false; }
+    finally {
+      refreshingGifts = false;
+      if (giftRefreshPending) { giftRefreshPending = false; refreshGiftList(true); }
+    }
   }
   setInterval(refreshGiftList, 60000);
   async function loadForbes() {
@@ -8650,7 +8725,7 @@
   }
   function renderGifts() {
     if (gfSheet && gfSheet.k === 'mine' && !GF.mine.find(x => x.id === gfSheet.id)) gfSheet = null;
-    const G = GF, tabs = [['shop', '🛍', 'Магазин'], ['market', '🏪', 'Рынок', G.market.filter(x => !x.mine).length],
+    const G = GF, tabs = [['shop', '🛍', 'Магазин'], ['market', '🏪', G.teacher ? 'Рынок' : 'Общий рынок', marketBadge(G)],
       ['mine', '🎁', 'Мои', G.mine.length], ['forbes', '🏆', 'Forbes'], ['log', '📜', 'История']];
     const body = { shop: shopTab, market: marketTab, mine: mineTab, forbes: forbesTab, log: logTab }[gfTab] || shopTab;
     $('#forecastBody').innerHTML = `<div class="bx${gfSheet ? ' has-sheet' : ''}">
@@ -8705,10 +8780,15 @@
   function marketTab(G) {
     const ix = G.market_index;
     const index = ix && ix.kinds >= 3 ? `<div class="bx-sum"><span>Отклонение рынка от номинала <b>${ix.pct > 0 ? '+' : ''}${ix.pct}%</b> · по ${num(ix.kinds)} видам за 30 дней</span></div>` : '';
-    if (!G.market.length) return `${index}<div class="bx-empty"><span>🔨</span><b>Пока нет торгов</b><small>Свой подарок — во вкладке «Мои» → «На аукцион»</small></div>`;
-    return `${index}<div class="bx-list">${G.market.map(x => `<button type="button" class="bx-row${x.mine ? ' mine' : ''}${x.lead ? ' lead' : ''}" data-bx-mk="${x.id}">${gfTile(x, 52)}
+    const page = marketView(G);
+    if (!page.market.length) return `${index}<div class="bx-empty"><span>🔨</span>${G.teacher ? '<b>У твоих учеников пока нет торгов</b>' : '<b>Пока нет торгов</b><small>Свой подарок — во вкладке «Мои» → «На аукцион»</small>'}</div>`;
+    const pager = page.market_next || marketCursors.length ? `<nav class="bx-acts" aria-label="Страницы рынка">
+      <button type="button" class="btn" data-bx-market-page="prev"${marketCursors.length ? '' : ' disabled'}>← Назад</button>
+      <span class="fm-muted">Страница ${marketCursors.length + 1}</span>
+      <button type="button" class="btn" data-bx-market-page="next"${page.market_next ? '' : ' disabled'}>Дальше →</button></nav>` : '';
+    return `${index}${G.teacher ? '<div class="bx-sec">Лоты твоих учеников</div>' : ''}<div class="bx-list">${page.market.map(x => `<button type="button" class="bx-row${x.mine ? ' mine' : ''}${x.lead ? ' lead' : ''}" data-bx-mk="${x.id}">${gfTile(x, 52)}
       <span class="bx-rt"><b>${gfName(x)}</b> ${rarHtml(x)}<small>${x.mine ? 'твой' : esc(x.seller)} · ориентир ${num(x.guide)} ₿ · ${x.bids ? `🔨 ${x.bids} ${plural(x.bids, 'ставка', 'ставки', 'ставок')}` : 'ставок нет'}${x.lead ? ' · <b class="bx-lead">твоя выше всех</b>' : ''}</small></span>
-      <span class="bx-auc"><span class="bx-price${x.mine || x.lead ? ' ghost' : ''}">₿ ${num(x.price)}</span><small>⏳ ${aucSpan(x.until)}</small></span></button>`).join('')}</div>`;
+      <span class="bx-auc"><span class="bx-price${x.mine || x.lead ? ' ghost' : ''}">₿ ${num(x.price)}</span><small>⏳ ${aucSpan(x.until)}</small></span></button>`).join('')}</div>${pager}`;
   }
   function mineTab(G) {
     if (!G.mine.length) return `<div class="bx-empty"><span>🎁</span><b>Пока ни одного подарка</b><small>Купи себе первый в «Магазине»</small>
@@ -8824,7 +8904,7 @@
           <span>${who ? '🎁' : '🛍'}</span>${who ? 'Подарить' : 'Купить'}<small>${block || (short ? `не хватает ₿ ${num(short)}` : `₿ ${num(g.price)}`)}</small></button></div>`;
     }
     if (S.k === 'mk') {
-      const x = G.market.find(m => m.id === S.id);
+      const x = marketView(G).market.find(m => m.id === S.id);
       if (!x) return '';
       const balance = BigInt(G.coins);
       const buyDue = x.buy_now ? withFee(x.buy_now) - BigInt(x.reserved || 0) : 0;
@@ -8881,7 +8961,7 @@
         <label><input type="checkbox" id="mkBnOn"> купить сразу за ₿ <input class="inp" id="mkPrice" type="number" min="${g.mk_suggest}" max="${Number.MAX_SAFE_INTEGER}" step="1" value="${suggest}" required disabled></label>
         <label>торги <select class="inp" id="mkHours">${(GF.auc_hours_set || [GF.auc_hours]).map(h => `<option value="${h}"${h === GF.auc_hours ? ' selected' : ''}>${h} ч</option>`).join('')}</select></label>
         <button type="button" class="btn primary" data-bx-list="${g.id}">Выставить</button><span class="fm-muted" id="mkGet">${mkGetTxt(g.mk_suggest, g, false)}</span></div>
-        <small class="bx-mkhint">Рыночный ориентир · ${num(g.guide)} ₿. Старт можно задать от 1 ₿. Для продажи по фиксированной цене укажи ту же сумму в поле «Купить сразу».</small>` : ''}`;
+        <small class="bx-mkhint">Лот увидят ученики всех учителей. Рыночный ориентир · ${num(g.guide)} ₿. Старт от 1 ₿. Для продажи по фиксированной цене укажи ту же сумму в поле «Купить сразу».</small>` : ''}`;
   }
   /** «Кому»: себе или одноклассник, найденный поиском по имени. */
   function whoHtml(G) {
@@ -9029,7 +9109,7 @@
         ${(G.hw || []).filter(x => x.gift.startsWith('vi_')).map(x => `<li>${x.ev_i} «${esc(x.t)}» — лимитка за ₿ ${num(x.price)}, всего ${num(x.cap)} штук на весь сайт, в магазине 7 дней (${hwUntil(x)}), потом — только на рынке. Не улучшается и не выпадает в «🎲».</li>`).join('')}
         ${(G.hw || []).filter(x => x.gift.startsWith('hw_')).length ? `<li>🎃 Хеллоуин: лимитки «Тыква» и «Маска клоуна» — по ₿ ${num(G.hw.find(x => x.gift.startsWith('hw_')).price)}, тираж ограничен, в магазине до ${G.hw.find(x => x.gift.startsWith('hw_')).until.slice(8, 10)}.${G.hw.find(x => x.gift.startsWith('hw_')).until.slice(5, 7)} включительно. Улучшение за ₿ ${num(G.hw.find(x => x.gift.startsWith('hw_')).up)} — случайный наряд: чем реже наряд, тем дороже подарок. Потом — только на рынке.</li>` : ''}
         <li>💰 Сайт выплачивает 90% обеспеченной суммы при быстрой продаже. Через 48 часов доплату за рост цены обеспечивают комиссии со сделок этого вида и свободные монеты в банке. Для доплаты нужны свежие независимые продажи. Сумма к получению указана на кнопке.</li>
-        <li>🔨 На аукционе ты сам назначаешь старт от 1 ₿ и можешь указать цену «Купить сразу». Для продажи по фиксированной цене укажи одну и ту же сумму в обоих полях. Торги длятся 1, 6 или 24 часа. Предыдущую ставку можно перебить на 1 ₿ или больше. Если тебя перебьют, ставка вернётся вместе со сбором. Ставка в последние ${Math.round(G.auc_snipe / 60)} минут продлевает торги.</li>
+        <li>🔨 На общем рынке торгуют ученики всей «Егэшки». ${G.teacher ? 'В учительском режиме видны лоты твоих учеников. ' : ''}Выставляя подарок, назначь старт от 1 ₿ и, если хочешь, цену «Купить сразу». Для продажи по фиксированной цене укажи одну и ту же сумму в обоих полях. Торги длятся 1, 6 или 24 часа. Предыдущую ставку можно перебить на 1 ₿ или больше. Если тебя перебьют, ставка вернётся вместе со сбором. Ставка в последние ${Math.round(G.auc_snipe / 60)} минут продлевает торги.</li>
         <li>Цена в магазине зависит от остатка тиража и не опускается ниже подтверждённой оценки. До подтверждённых продаж оценка коллекции учитывает номинал и вложения в конкретный экземпляр. Одна независимая сделка сдвигает ориентир вида максимум на 3%, две сделки четырёх участников — на 10%. Для подтверждённой котировки нужны три разных экземпляра одной редкости и шесть разных участников за 30 дней. Ориентир — медиана цен, новые сделки меняют оценку максимум на 25% за день с округлением до монеты. Учитываются продажи от тех, кто за месяц продал больше экземпляров, чем купил, тем, кто увеличил коллекцию.</li>
         <li>За выкуп сайтом ориентир вида снижается на 1% за каждого отдельного продавца за семь дней, всего до 5%. Когда торгуют хотя бы тремя видами подарков шесть разных участников, общий индекс может сдвинуть оценку видов без своих торгов в пределах 3%. В истории продаж точки показывают медиану за день. Сравнение двух недель появляется, когда в каждой есть хотя бы две независимые продажи. В коллекции и Forbes указана рыночная оценка после комиссии продавца.</li>
         <li>⏳ Купленный на рынке подарок можно снова выставить через ${G.relist_h} ч, а свой проданный — выкупить через ${G.buyback_days} дней.</li>
@@ -9129,7 +9209,7 @@
     catch (e) { if (e.status !== 401) toast(e.message || 'Не получилось снять'); }
   }
   async function marketBuy(id) {
-    const x = GF.market.find(m => m.id === id);
+    const x = marketView(GF).market.find(m => m.id === id);
     if (!x) return;
     const total = withFee(x.buy_now), due = total - BigInt(x.reserved || 0);
     const payment = x.reserved ? `С учётом замороженных ${num(x.reserved)} ₿ доплата ${num(due)} ₿.` : `Спишется ${num(total)} ₿ со сбором.`;
@@ -9143,7 +9223,7 @@
   }
   /** Ставка на лот: за следующую минимальную или своя (own — из поля «своя ставка»). */
   async function placeBid(id, own) {
-    const x = GF.market.find(m => m.id === id);
+    const x = marketView(GF).market.find(m => m.id === id);
     if (!x) return;
     const input = $('#bidAmt');
     if (own && (!input || !input.reportValidity())) return;
@@ -9154,8 +9234,8 @@
       const r = await api('gifts/bid', { id, amount });
       if (r.game) onGame(r.game);
       toast(r.bought ? `🏪 ${x.i} ${x.t} — теперь у тебя` : `🔨 Ставка ₿ ${r.price} — твоя выше всех. Перебьют — монеты вернутся`, 4500);
-      await openGifts(undefined, undefined, r.bought ? 'mine' : 'market');
-      if (!r.bought) { gfSheet = { k: 'mk', id }; renderGifts(); }
+      const opened = await openGifts(undefined, undefined, r.bought ? 'mine' : 'market');
+      if (opened && !r.bought && marketView(GF).market.some(m => m.id === id)) { gfSheet = { k: 'mk', id }; renderGifts(); }
     } catch (e) { if (e.status !== 401) toast(e.message || 'Не получилось сделать ставку'); await openGifts(undefined, undefined, 'market'); }
   }
   /** «40+ — 15 ₿, 60+ — 30 ₿…» — бонусы за вариант ЕГЭ от меньшего балла к большему. */
@@ -9269,7 +9349,7 @@
     if (me.game) onGame(me.game);
     giftNotify(me.gifts_new);
     coinNotify(me.coin_news);
-    if (GF && !gfSheet && !$('#forecastModal').hidden && $('#forecastBody .bx')) openGifts(undefined, undefined, gfTab);
+    refreshGiftList(true);
   }
   // ---- акция (например, перед пробником): значок вверху, объявление при входе раз в день, полоска в «Монетах»
   let PROMO = null;                       // { title, task, exam, day } с сервера или null
@@ -9330,7 +9410,7 @@
     const to = e.target.closest('[data-gift-to]');
     if (to) { openGifts(to.dataset.giftTo, undefined, 'shop'); return; }
     if (!GF || !e.target.closest('#forecastBody .bx')) return;
-    const b = e.target.closest(`[data-bx-tab], [data-bx-help], [data-bx-close], [data-bx-shop], [data-bx-mine], [data-bx-mk], [data-bx-to], [data-bx-buy],
+    const b = e.target.closest(`[data-bx-tab], [data-bx-market-page], [data-bx-help], [data-bx-close], [data-bx-shop], [data-bx-mine], [data-bx-mk], [data-bx-to], [data-bx-buy],
       [data-bx-up], [data-bx-sell], [data-bx-selmode], [data-bx-selg], [data-bx-selall], [data-bx-sellsel], [data-bx-mkopen], [data-bx-list], [data-bx-unlist], [data-bx-mbuy], [data-bx-bid], [data-fb-tab], [data-bx-pick]`);
     if (gfSheet && !e.target.closest('.bx-sheet')) {      // нажал мимо шторки — закрыть (вкладка снизу и «?» — ещё и сработать)
       gfSheet = null;
@@ -9341,7 +9421,10 @@
     const d = b.dataset;
     if (d.bxClose != null) { gfSheet = null; gfMkOpen = false; renderGifts(); return; }
     if (d.bxHelp != null) { gfSheet = { k: 'help' }; renderGifts(); return; }
+    if (d.bxMarketPage) { turnMarketPage(b); return; }
     if (d.bxTab != null) {
+      ++marketRequest;
+      if (d.bxTab !== gfTab) selectMarketPage([], null);
       gfTab = d.bxTab;
       gfSheet = null;
       gfSel = null;

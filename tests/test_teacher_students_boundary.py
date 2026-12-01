@@ -32,7 +32,7 @@ class TeacherStudentsImportTest(unittest.TestCase):
             self.assertEqual(api_access.ROUTES[('POST', path)], api_access.Access.TEACHER)
 
 
-class TeacherStudentsHTTPTest(unittest.TestCase):
+class TwoTeacherFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -84,6 +84,8 @@ class TeacherStudentsHTTPTest(unittest.TestCase):
     def call(self, method, path, data=None, *, cookie=True):
         return self.client.creq(method, '/api/admin/' + path, data, cookie=self.cookie if cookie else None)
 
+
+class TeacherStudentsHTTPTest(TwoTeacherFixture):
     def test_yesterdays_leader_keeps_prize_when_excluded_before_rollover_worker(self):
         midnight = server.ranking_rules.period_bounds('day', time.time())[0]
         yesterday = server.ranking_rules.period_key('day', midnight - 1)

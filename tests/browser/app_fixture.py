@@ -43,7 +43,7 @@ def seed_market(helper, db, buyer):
         db.x("""INSERT INTO market_deals(gift_id,ts,gift,mkey,price,seller,buyer)
                 VALUES(?,?,'dragon','dragon:rare',943,?,?)""", (2000+i, now, 300+i, 400+i))
     server._MKT_TYP['day'] = None
-    return {'lot': cake['id'], 'price': price, 'guitar': guitar, 'dragon': dragon}
+    return {'lot': cake['id'], 'price': price, 'sellerSid': sid, 'guitar': guitar, 'dragon': dragon}
 
 
 def main():
@@ -124,6 +124,11 @@ def main():
             assert status == 200, body
             db.x('UPDATE students SET lab=1 WHERE id=?', (body['sid'],))
             participants.append({'token': body['token'], 'sid': body['sid']})
+        if market:
+            # The first pupil of the other teacher can just afford the main teacher's pupil's cake.
+            amount = market['price'] + server.buy_fee(market['price'])
+            db.x("INSERT INTO coins(student_id,ts,delta,reason,seen) VALUES(?,?,?,'grant',1)",
+                 (participants[0]['sid'], now, amount))
         status, lesson, _ = helper.creq('POST', '/api/admin/together/new',
             {'students': [s['sid'] for s in participants], 'mode': 'code'},
             cookie='egeadm=' + ready['cookie'])
