@@ -70,6 +70,8 @@ PYTHON_TOPICS = {
     'm32': [27],
 }
 
+OLYMPIAD_MODULES = frozenset({'m40', 'm41'})
+
 ARDUINO_TRACKS = {"junior": "7 класс", "senior": "10–11 классы"}
 ARDUINO_TOTALS = {"junior": 36, "senior": 36}
 TRACE_EXAMPLES = {"sum": "Сумма чисел", "branch": "Условие и цикл", "list": "Изменение списка", "function": "Вызовы функций"}
@@ -90,7 +92,7 @@ def python_metadata(module):
     archive = any(t['n'] == n and t['archive'] for t in TOPICS)
     return {**module, **({'sub': 'Архивная практика: пути в графах и расстояния. Не отдельный номер КИМ-2027.'} if archive else {}),
             'n': n, 'exam_nums': list(nums), 'archive': archive,
-            'group': 'extra' if archive or module['id'] == 'm12' else 'ege' if nums else 'base'}
+            'group': 'olympiad' if module['id'] in OLYMPIAD_MODULES else 'extra' if archive or module['id'] == 'm12' else 'ege' if nums else 'base'}
 
 
 def public_catalog():

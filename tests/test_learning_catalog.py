@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from learning_catalog import TOPICS, PYTHON_TOPICS, python_metadata, public_catalog
+from learning_catalog import OLYMPIAD_MODULES, TOPICS, PYTHON_TOPICS, python_metadata, public_catalog
 from learning_content import course_coverage
 import server
 
@@ -20,7 +20,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(set(topics), set(range(1, 29)))
         with patch.object(server, 'HERE', ROOT):
             modules = {m['id']: m for m in server.pyc_index()}
-            self.assertEqual(set(modules), set(PYTHON_TOPICS))
+            self.assertEqual(set(modules), set(PYTHON_TOPICS) | OLYMPIAD_MODULES)
             for mid, n in [('m13', 13), ('m23', 23), ('m31', 28)]:
                 module = server.pyc_module(mid)
                 self.assertEqual(module['n'], n)

@@ -30,14 +30,22 @@ def course_summary(svc, sid):
     return metric(len(done), len(lessons), bool(rows), target)
 
 
-def python_summary(svc, s):
+def python_summaries(svc, s):
     rows = {r["task_id"]: dict(r) for r in svc.db.q(
         "SELECT task_id, ok, last_ts, regex_v1 FROM pyc_progress WHERE student_id=?", (s["id"],))}
+    tracks = {"python": []}
+    for mod in svc.pyc_index():
+        key = mod["id"] if mod.get("group") == "olympiad" else "python"
+        tracks.setdefault(key, []).append(mod)
+    return {key: python_summary(svc, s, rows, modules) for key, modules in tracks.items()}
+
+
+def python_summary(svc, s, rows, modules):
     done = total = 0
     target = None
     best_rank = None
     started = False
-    for mod in svc.pyc_index():
+    for mod in modules:
         opened = svc.pyc_open_levels(mod, rows, bool(s["pyc_free"]))
         module_activity = [rows[tid]["last_ts"] or 0 for level in mod["levels"] for tid in level["tasks"] if tid in rows]
         started |= bool(module_activity)
@@ -120,7 +128,7 @@ def directory(svc, s, group):
             if svc.course_open(s):
                 entries["course"] = course_summary(svc, s["id"])
             if svc.pyc_access(s):
-                entries["python"] = python_summary(svc, s)
+                entries.update(python_summaries(svc, s))
         else:
             if svc.lab_access(svc.db, s):
                 entries.update(lab_summaries(svc.db, s["id"]))

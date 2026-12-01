@@ -2678,7 +2678,7 @@
       else if (st.v === 'past' && byId.has(partToGroup.get(st.id) || st.id)) openPast(st.id, false, st.set, st.at);
       else if (st.v === 'exam' && st.id) openExamReview(st.id);
       else if (st.v === 'lesson') openLesson(st.n);
-      else if (st.v === 'pyc') openPyc();
+      else if (st.v === 'pyc') openPyc(st.m);
       else if (st.v === 'pycl') openPycLevel(st.m, st.l);
       else if (st.v === 'set' && courseSet(st.id)) { abandonCurrent(); openCourseSet(st.id); }
       else if (st.v === 'task' && courseSet(st.set) && byId.get(st.id)) openSetTask(courseSet(st.set), byId.get(st.id));
@@ -10614,7 +10614,7 @@
   function openCourse() { return openLearningSection('openCourse', [], { v: 'course' }, null, 'Курс ЕГЭ'); }
   function openLesson(n, slide) { return openLearningSection('openLesson', [n, slide], { v: 'lesson', n }, null, 'Курс ЕГЭ'); }
   function openCourseSet(id) { return openLearningSection('openCourseSet', [id], { v: 'set', id }, null, 'Подборка курса'); }
-  function openPyc() { return openLearningSection('openPyc', [], { v: 'pyc' }, 'pyc', 'Курс Python'); }
+  function openPyc(track = '') { return openLearningSection('openPyc', [track], { v: 'pyc', m: track }, 'pyc', 'Курс Python'); }
   function openPycLevel(mid, li, keepScroll, task) { return openLearningSection('openPycLevel', [mid, li, keepScroll, task], { v: 'pycl', m: mid, l: li }, 'pyc', 'Курс Python'); }
   function openLab(view = '', context, target) {
     if (view === 'arduino') return openArdGate();
@@ -11134,9 +11134,15 @@
 
   // ------------------------------------------------------------ разделы
   const HUB_LEARNING_GROUPS = {
-    courses: { name: 'Курсы', icon: 'course', sub: 'ЕГЭ по информатике и программирование на Python', entries: [
+    courses: { name: 'Курсы', icon: 'course', sub: 'ЕГЭ, Python и подготовка к ВсОШ', entries: [
       { key: 'course', icon: 'course', name: 'Курс ЕГЭ', sub: 'Теория и практика по номерам экзамена.', metric: 'Тем просмотрено до конца', location: 'Тема курса', start: 'Начать урок', resume: t => openLesson(t.n, t.slide ? t.slide - 1 : undefined), access: () => COURSE_OK, go: openCourse },
       { key: 'python', icon: 'python', name: 'Курс Python', sub: 'Короткие уроки и задачи с проверкой кода.', metric: 'Задач решено', location: 'Уровень', start: 'Начать уровень', resume: (t, started) => openPycLevel(t.m, t.l, false, started ? t.task : undefined), access: () => PYC_OK, go: openPyc },
+      ...[
+        ['m40', 'duel', 'Олимпиадное программирование · ВсОШ', 'Алгоритмы, графы и динамика. Практика на Python и разборы на C++17.'],
+        ['m41', 'models', 'Искусственный интеллект · ВсОШ', 'Данные, метрики, обучение моделей и прогнозы на Python.'],
+      ].map(([key, icon, name, sub]) => ({key, icon, name, sub, metric: 'Задач решено', location: 'Урок', start: 'Начать урок',
+        access: () => PYC_OK, go: () => openPyc(key),
+        resume: (t, started) => openPycLevel(key, t.l, false, started ? t.task : undefined)})),
     ] },
     labs: { name: 'Лаборатории', icon: 'lab', sub: 'Модели ЕГЭ, пошаговый Python и Arduino', entries: [
       { key: 'tasks', icon: 'models', name: 'Модели заданий ЕГЭ', sub: 'Меняй параметры и проверяй свои прогнозы.', metric: 'Моделей с верным прогнозом', start: 'Открыть модель', resume: t => openLab('tasks', null, t.id), access: () => LAB_OK, go: () => openLab('tasks') },
@@ -11185,13 +11191,14 @@
     }
     // The server can resume graded work on another device. This browser also knows
     // the exact reading position, including theory with no submitted exercise.
-    if (entry.key === 'course' || entry.key === 'python') {
+    if (pageKind === 'courses') {
       const saved = readJSON(codeKey('learning-position'));
+      const position = saved?.[entry.key === 'python' ? 'pyc' : entry.key];
       if (entry.key === 'course' && COURSE.some(group => group.lessons.includes(saved?.course))) {
         const n = saved.course;
         progress = { ...progress, started: true, target: { n, title: `№${numLabel(n)} · ${NUM_TOPIC[n]}` } };
-      } else if (entry.key === 'python' && saved?.pyc?.readerTarget && Number.isInteger(saved.pyc.l)) {
-        const { m, l, readerTarget: title } = saved.pyc;
+      } else if (entry.key !== 'course' && position?.readerTarget && Number.isInteger(position.l)) {
+        const { m, l, readerTarget: title } = position;
         progress = { ...progress, started: true, target: { m, l, title } };
       }
     }

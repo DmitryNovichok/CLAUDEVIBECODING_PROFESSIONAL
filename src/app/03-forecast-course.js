@@ -485,7 +485,7 @@
       else if (st.v === 'past' && byId.has(partToGroup.get(st.id) || st.id)) openPast(st.id, false, st.set, st.at);
       else if (st.v === 'exam' && st.id) openExamReview(st.id);
       else if (st.v === 'lesson') openLesson(st.n);
-      else if (st.v === 'pyc') openPyc();
+      else if (st.v === 'pyc') openPyc(st.m);
       else if (st.v === 'pycl') openPycLevel(st.m, st.l);
       else if (st.v === 'set' && courseSet(st.id)) { abandonCurrent(); openCourseSet(st.id); }
       else if (st.v === 'task' && courseSet(st.set) && byId.get(st.id)) openSetTask(courseSet(st.set), byId.get(st.id));
