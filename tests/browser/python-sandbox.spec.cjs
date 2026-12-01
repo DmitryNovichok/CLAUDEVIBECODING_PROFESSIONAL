@@ -72,8 +72,9 @@ test('ordinary Python, stdin, task/course/Together files and turtle survive isol
     files: [{ name: 'sample.txt', url: '/files/01234567890123456789/sample.txt' },
       { name: 'teacher.txt', url: '/api/together/file?s=1&f=abc&as=t' },
       { name: 'lesson.txt', url: '/course-data/1/sample.txt' }],
-    code: "import math\nprint(math.factorial(5), int(input()))\nfor name in ['sample.txt','teacher.txt','lesson.txt']:\n print(name, sum(map(int, open(name))))\nimport turtle\nturtle.forward(20)"
+    code: "import math\nprint(math.factorial(5), int(input()))\nfor name in ['sample.txt','teacher.txt','lesson.txt']:\n print(name, sum(map(int, open(name))))\nimport turtle\nturtle.forward(20)\nprint('Готово ✓', end='')"
   }));
+  expect(stdout(messages).endsWith('Готово ✓')).toBe(true);
   expect(stdout(messages)).toContain('120 8');
   expect(stdout(messages)).toContain('sample.txt 42');
   expect(stdout(messages)).toContain('teacher.txt 42');
