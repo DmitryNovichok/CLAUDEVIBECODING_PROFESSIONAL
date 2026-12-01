@@ -95,6 +95,55 @@ class RankingPrizesTest(unittest.TestCase):
         self.assertEqual(len(self.payouts()), 25)
         self.assertEqual(self.db.q('SELECT league FROM leagues WHERE student_id=?', (groups[0][0],), one=True)['league'], 1)
 
+    def test_accuracy_ignores_familiar_tasks_across_periods_and_modes(self):
+        pupil = self.pupil('Тренируется повторно')
+        start = self.midnight
+
+        def attempt(task, offset, score, *, reason='', exam=None, revealed=False):
+            self.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,score,spent_ms,reason,exam,revealed)
+                         VALUES(?,?,?,5,?,120000,?,?,?)""",
+                      (pupil, start + offset, task, score, reason, exam, int(revealed)))
+
+        for i in range(10):
+            attempt(f'known:{i}', -3600 + i, 1, exam=12 if i == 0 else None)
+        attempt('shown', -300, 0, revealed=True)
+        attempt('shown-in-exam', -200, 0, exam=12, revealed=True)
+        for i in range(8):
+            attempt(f'new:{i}', 60 + i, 1)
+        attempt('second-try', 70, 0.5)
+        attempt('mistake', 80, 0)
+        attempt('mistake', 81, 1)  # successful retry cannot erase a genuine error
+
+        def standings():
+            return server.game_summary(self.db, pupil, brief=True, windows={'settled': (start, start + 86400)})['rank']
+
+        with patch.object(server.time, 'time', return_value=start + 7200):
+            before = standings()
+            for i in range(10):
+                attempt(f'known:{i}', 600 + i, 1, reason=server.WORK_REASON if i == 1 else '', exam=15 if i == 2 else None)
+            attempt('shown', 625, 1, reason=server.WORK_REASON)
+            attempt('shown-in-exam', 626, 1)
+            attempt('new:0', 627, 0)  # a mistaken repeat must not lower accuracy either
+            after = standings()
+        for kind in ('day', 'week', 'month', 'settled'):
+            with self.subTest(kind=kind):
+                self.assertEqual((before[kind]['tasks'], before[kind]['err'], before[kind]['acc']), (10, 2, 80))
+                self.assertEqual((after[kind]['tasks'], after[kind]['err'], after[kind]['acc']), (10, 2, 80))
+        self.assertEqual(self.db.q("SELECT COUNT(*) AS n FROM attempts WHERE student_id=?", (pupil,), one=True)['n'], 36)
+
+    def test_wrong_answers_in_work_without_disclosure_can_be_solved_in_a_later_period(self):
+        pupil = self.pupil('Исправляет ошибки')
+        start = self.midnight
+        for reason in ('asg', server.WORK_REASON):
+            self.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,score,reason,revealed,abandoned)
+                         VALUES(?,?,?,5,0,?,0,?)""", (pupil, start - 60, reason, reason, int(reason == 'asg')))
+            self.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,score,spent_ms,reason)
+                         VALUES(?,?,?,5,1,120000,'')""", (pupil, start + 60, reason))
+        windows = {'prior': (start - 86400, start), 'current': (start, start + 86400)}
+        rank = server.game_summary(self.db, pupil, brief=True, windows=windows)['rank']
+        self.assertEqual((rank['prior']['tasks'], rank['prior']['err']), (2, 2))
+        self.assertEqual((rank['current']['tasks'], rank['current']['err']), (2, 0))
+
     def test_paid_places_match_composite_points_on_every_public_board(self):
         xp_leader = self.pupil('Ученик с опытом')
         last_name = self.pupil('Яковлев Пётр')
