@@ -2285,6 +2285,8 @@ class DB(Transactional):
             c.execute("""CREATE INDEX IF NOT EXISTS attempts_late_work ON attempts(student_id, practice_assignment_id, ts)
                          WHERE practice_assignment_id IS NOT NULL""")
             c.execute("CREATE INDEX IF NOT EXISTS solution_history_work ON solution_history(assignment_id, task_id, student_id, ts)")
+            c.execute("""CREATE INDEX IF NOT EXISTS gifts_open_auction ON gifts(auc_end, id)
+                         WHERE listed IS NOT NULL AND sold IS NULL""")
             # Snapshot old regex exercises before the expanded course accepts its first attempt.
             if c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('pyc_regex_ladder_v2','1')").rowcount:
                 c.execute("UPDATE pyc_progress SET regex_v1=CASE WHEN ok=1 THEN 2 ELSE 1 END WHERE task_id GLOB 'm33.*'")
@@ -4459,12 +4461,14 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     "/api/gifts/list", "/api/gifts/unlist", "/api/gifts/mbuy", "/api/gifts/bid"):
             # монеты и подарки: магазин (цены по индексу термостата), свои подарки, подарить себе или однокласснику (ученику того же
             # учителя), улучшить до уникального (тираж ограничен) и продать — подарок сгорает, монеты возвращаются;
-            # рынок: выставить свой подарок за свою цену и купить у одноклассника (комиссия термостата — в банк рынка)
+            # Аукцион общий для учеников сайта. Личные подарки остаются внутри группы своего учителя.
             s = self.student(data)
             if not s:
                 return self.err(401, "нужно войти")
-            mates = [m for m in teacher_students(db, teacher_of(s)["id"]) if m["id"] != s["id"]]
             if path in ("/api/gifts", "/api/gifts/list", "/api/gifts/mbuy", "/api/gifts/bid"):
+                participant = db.q(f"SELECT tid FROM ({MARKET_PUPILS}) WHERE id=?", (s["id"],), one=True)
+                if path != "/api/gifts" and not participant:
+                    return self.err(403, "Торговать подарками можно из обычного ученического аккаунта")
                 market_expire(db)                         # торги, у которых вышло время, — подвести
             if path == "/api/gifts/seen":
                 for table, key in (("gifts", "ids"), ("coins", "coin_ids")):
@@ -4508,7 +4512,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     price = L["price"]
                 if "price" in data and to_int(data["price"]) != price:
                     return self.err(409, f"Цена изменилась до {price} ₿. Обнови карточку.")
-                rcpt = s if to == s["id"] else next((m for m in mates if m["id"] == to), None)
+                rcpt = s if to == s["id"] else next((m for m in teacher_students(db, teacher_of(s)["id"]) if m["id"] == to), None)
                 if not rcpt:
                     return self.err(404, "Дарить можно только себе и ученикам своего учителя")
                 # сообщение к подарку: видит только получатель (в профиле и Forbes его нет; при перепродаже стирается)
@@ -4667,14 +4671,15 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 return self.send_json({"ok": True, "start": start, "buy_now": bn, "hours": hours, "fee": fee,
                                        "get": bn - market_fee_amt(bn, fee, market_base(r["gift"], u, e, dem, r["up_base"], mv)) if bn else None})
             if path in ("/api/gifts/bid", "/api/gifts/mbuy"):
-                # ставка на лот одноклассника (₿ замораживаются, прежнему лидеру — возврат; в последние 5 минут торги
+                # Ставка на лот другого ученика (₿ замораживаются, прежнему лидеру — возврат; в последние 5 минут торги
                 # продлеваются) или «купить сразу» — сделка тут же, лидеру торгов — возврат
                 now = time.time()
                 with _GIFT_LOCK:
-                    r = db.q("SELECT * FROM gifts WHERE id=? AND listed IS NOT NULL AND sold IS NULL AND auc_end > ?",
-                             (to_int(data.get("id")), now), one=True)
-                    seller = next((m for m in mates if r and m["id"] == r["student_id"]), None)
-                    if not r or r["gift"] not in GIFT_BY or not seller:
+                    r = db.q(f"""SELECT g.*, seller.name AS seller_name FROM gifts g
+                                 JOIN ({MARKET_PUPILS}) seller ON seller.id=g.student_id
+                                 WHERE g.id=? AND g.student_id<>? AND g.listed IS NOT NULL AND g.sold IS NULL
+                                   AND g.auc_end>?""", (to_int(data.get("id")), s["id"], now), one=True)
+                    if not r or r["gift"] not in GIFT_BY:
                         return self.err(404, "Торги по этому подарку уже закончились")
                     sold = db.q("SELECT ts FROM market_deals WHERE gift_id=? AND seller=? AND ts > ? ORDER BY ts DESC LIMIT 1",
                                 (r["id"], s["id"], now - BUYBACK_DAYS * 86400), one=True)
@@ -4712,7 +4717,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                         if r["bid_sid"] != s["id"]:
                             auc_refund(db, r, now, "твою ставку перебили" if amount != r["buy_now"] else "его купили сразу")
                         db.x("INSERT INTO coins(student_id, ts, delta, reason, gift_id, note) VALUES(?,?,?, 'bid', ?, ?)",
-                             (s["id"], now, -total, r["id"], short_name(seller["name"])))
+                             (s["id"], now, -total, r["id"], short_name(r["seller_name"])))
                     db.x("INSERT INTO bids(gift_id, sid, amount, ts) VALUES(?,?,?,?)", (r["id"], s["id"], amount, now))
                     bought, fee = bool(r["buy_now"]) and amount == r["buy_now"], None
                     if bought:
@@ -4722,10 +4727,27 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     else:
                         db.x("UPDATE gifts SET bid_sid=?, bid_amt=?, bid_n=COALESCE(bid_n, 0) + 1, auc_end=MAX(auc_end, ?) WHERE id=?",
                              (s["id"], amount, now + AUC_SNIPE, r["id"]))
-                        LIVE.send([seller["id"]], "gift")
+                        LIVE.send([r["student_id"]], "gift")
                 return self.send_json({"ok": True, "price": amount, "bought": bought, "fee": fee, "game": game_summary(db, s["id"])})
+            after = None
+            if "market_after" in qs:
+                try:
+                    end, lot = qs["market_after"].split(":")
+                    after = float(end), int(lot)
+                    if not math.isfinite(after[0]) or after[0] <= 0 or not 1 <= after[1] < (1 << 63):
+                        raise ValueError
+                except (ValueError, OverflowError):
+                    return self.err(400, "Некорректная страница рынка")
+            teacher = teacher_of(s)
+            dem = gift_demand(db)
+            market, next_page = [], None
+            if participant or (s["is_teacher"] and not teacher["guest"]):
+                market, next_page = market_rows(db, s["id"], e, dem, teacher["id"], teacher_view=bool(s["is_teacher"]), after=after)
+            if after:
+                return self.send_json({"market": market, "market_next": next_page})
+            mates = [m for m in teacher_students(db, teacher["id"]) if m["id"] != s["id"]]
+            issued = uniq_issued(db)
             g = game_summary(db, s["id"])
-            issued, dem = uniq_issued(db), gift_demand(db)
             rate, active = btc_rate_now(db)
             mine = gift_rows(db, s["id"], limit=-1, prices=(e, issued, dem), preview=True)
             mv = market_vals(db)
@@ -4744,7 +4766,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 "exam_btc": EXAM_BTC, "exam_coins": g["exam_coins"], "task_coins": g["task_coins"], "mcko_coins": g["mcko_coins"],
                 "mine": mine[:200], "value": gift_value(mine, e, dem),
                 "supply": {k: {f: x[f] for f in ("cap", "left", "alive", "burned", "up", "live", "own_max")} for k, x in sup_all.items()},
-                "market": market_rows(db, [s["id"]] + [m["id"] for m in mates], s["id"], e, issued, dem),
+                "market": market, "market_next": next_page,
                 "market_fee": MARKET_FEE_SELL, "buy_fee": MARKET_FEE_BUY, "auc_hours_set": AUC_HOURS_SET, "market_min": 1, "market_max": JS_SAFE_INTEGER, "market_max_listed": MARKET_MAX_LISTED,
                 "auc_hours": AUC_HOURS, "auc_step": 0, "auc_snipe": AUC_SNIPE, "over_k": OVER_K, "over_fee": OVER_FEE, "relist_h": RELIST_H, "buyback_days": BUYBACK_DAYS, "promo": promo_now(db),
                 "mates": sorted(({"sid": m["id"], "name": short_name(m["name"])} for m in mates), key=lambda x: x["name"]),
@@ -6163,7 +6185,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             studs = db.q(f"""SELECT s.id, s.name, s.class_id, c.name AS cls FROM students s LEFT JOIN classes c ON c.id = s.class_id
                              WHERE {where} ORDER BY s.name""", args)
             cls = db.q("SELECT id, name FROM classes WHERE COALESCE(teacher_id, ?) = ? ORDER BY name", (main_teacher()["id"], self.T["id"]))
-            recent = db.q(f"""SELECT g.gift, g.ts, g.note, g.uniq, s.name FROM gifts g JOIN students s ON s.id = g.student_id
+            recent = db.q(f"""SELECT g.gift, g.ts, g.note, g.uniq, s.name FROM gifts g JOIN students s ON s.id = COALESCE(g.first_sid,g.student_id)
                               WHERE g.from_teacher = ? AND {where} ORDER BY g.ts DESC LIMIT 60""", (self.T["id"],) + args)
             issued = uniq_issued(db)
             return self.send_json({
@@ -7962,7 +7984,7 @@ _THERMO = {"db": None, "ts": [], "earn": [], "last": None}
 SELL_PERCENT = 90
 SELL_SHARE = SELL_PERCENT / 100
 SELL_UNIQ = {"rare": 0.45, "epic": 0.9, "legend": 2.2, "myth": 6.0}
-# Рынок: ученик выставляет свой подарок за свою цену, одноклассник (ученик того же учителя) покупает; подарок переходит
+# Рынок: ученик выставляет свой подарок за свою цену, другой ученик покупает; подарок переходит
 # к покупателю вместе с номером и свойствами. Комиссия рынка — 5 %: MARKET_FEE_SELL с продавца (вычитается из цены) и
 # MARKET_FEE_BUY с покупателя (сверху ставки, замораживается вместе с ней) — обе в банк рынка. MARKET_FEE — стартовое
 # значение рычага «комиссия» термостата: теперь от него зависит только комиссия операций (op_fee), не рынок.
@@ -7998,6 +8020,11 @@ OP_FEE_MAX = 0.05
 ECON_DAYS = 30                         # графики экономики — за столько дней
 HIST_DAYS = 26 * 7                     # графики рынка «по неделям» — за 26 недель
 MARKET_MAX_LISTED = 25                 # своих подарков на рынке сразу
+MARKET_PAGE_SIZE = 200
+# NULL/0 teacher_id — прежние аккаунты главного учителя. Отключение рейтинга и наличие класса на торги не влияют.
+MARKET_PUPILS = """SELECT s.id, s.name, t.id AS tid FROM students s
+                   JOIN teachers t ON t.id=COALESCE(NULLIF(s.teacher_id,0),(SELECT id FROM teachers WHERE is_main=1))
+                   WHERE COALESCE(s.is_teacher,0)=0 AND s.name_key NOT LIKE 'demo:%' AND COALESCE(t.guest,0)=0"""
 
 # Редкость обычного подарка — по живому тиражу вида (SUPPLY_TIERS, см. gift_supply); уникального — шанс его сочетания:
 # фон × узор × эффект («1 из N»), порог — наименьший шанс уровня. В «🎲» дорогие выпадают реже (вес ∝ 1 / цена).
@@ -9000,6 +9027,7 @@ def close_student_auctions(db, sid):
         auc_refund(db, lot, time.time(), "торги закрыты")
         db.x("""UPDATE gifts SET listed=NULL, listed_ts=NULL, auc_end=NULL, buy_now=NULL,
                 bid_sid=NULL,bid_amt=NULL,bid_n=0 WHERE id=?""", (lot["id"],))
+        LIVE.send([lot["student_id"]], "gift")
     _FORBES.clear()
 
 
@@ -9033,11 +9061,9 @@ def auc_deal(db, r, buyer, amount, now, e, seen=0):
                    (r["id"], r["student_id"]), one=True)
     if not current:
         return None
-    members = db.q("""SELECT id, name, COALESCE(teacher_id, (SELECT id FROM teachers WHERE is_main=1)) tid
-                      FROM students WHERE id IN (?,?) AND COALESCE(is_teacher,0)=0 AND name_key NOT LIKE 'demo:%'""",
-                   (buyer, current["student_id"]))
+    members = db.q(f"SELECT * FROM ({MARKET_PUPILS}) WHERE id IN (?,?)", (buyer, current["student_id"]))
     bid = auc_reservation(db, current, buyer)
-    if (len(members) != 2 or members[0]["tid"] != members[1]["tid"] or not bid or -bid["delta"] < amount
+    if (len(members) != 2 or not bid or -bid["delta"] < amount
             or own_count(db, buyer, r["gift"]) >= gift_supply(db)[r["gift"]]["own_max"]):
         # Legacy overlapping bids, or a cap changed by the teacher: return the entire reservation.
         auc_refund(db, current, now, "торги закрыты")
@@ -9076,9 +9102,9 @@ def auc_deal(db, r, buyer, amount, now, e, seen=0):
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (r["id"], now, r["gift"], market_key(r["gift"], u), market_tier(r["gift"], u), amount,
                                                signal, ref, r["student_id"], buyer, len(set(top) | {buyer})))
     market_vals(db)  # зафиксировать день подтверждения внутри сделки, даже если сегодня никто не откроет Forbes
-    tid = db.q("SELECT teacher_id FROM students WHERE id=?", (buyer,), one=True)
     with _GS_LOCK:
-        _LB_PEOPLE.pop((tid["teacher_id"] if tid else None) or main_teacher()["id"], None)
+        for member in members:
+            _LB_PEOPLE.pop(member["tid"], None)
     LIVE.send([buyer, r["student_id"]], "gift")
     return fee + bfee
 
@@ -9621,17 +9647,20 @@ def gift_rows(db, sid, where="", limit=200, prices=None, preview=False):
         rows = db.q(f"""SELECT g.id, g.gift, g.ts, g.note, g.seen, g.from_sid, g.from_teacher, g.uniq, g.kind, g.listed, g.market_from,
                            g.legacy_worth, g.legacy_start, g.legacy_end,
                            g.market_ts, g.paid, g.redeem_basis, g.upgrade_paid, g.appraisal_base, g.up_base, g.listed_ts, g.auc_end, g.buy_now, g.bid_amt, g.bid_n, s.name AS sname, m.name AS mname
-                    FROM gifts g LEFT JOIN students s ON s.id = g.from_sid LEFT JOIN students m ON m.id = g.market_from
-                    WHERE g.student_id=? AND g.sold IS NULL {where} ORDER BY g.ts DESC LIMIT ?""", (sid, limit))
+                    FROM gifts g LEFT JOIN students s ON s.id = g.from_sid AND g.market_from IS NULL
+                    LEFT JOIN students m ON m.id = g.market_from
+                    WHERE g.student_id=? AND g.sold IS NULL {where} ORDER BY COALESCE(g.market_ts, g.ts) DESC, g.id DESC LIMIT ?""", (sid, limit))
     out = []
     for r in rows:
         g = GIFT_BY.get(r["gift"])
         if not g:
             continue
-        frm = ("учитель" if r["from_teacher"] else "труд" if r["kind"] == "work" else "сам себе" if r["from_sid"] == sid
+        # Покупатель узнаёт своего контрагента по полю market. Прежняя личная дарственная остаётся между отправителем и получателем.
+        frm = ("" if r["market_from"] else "учитель" if r["from_teacher"] else "труд" if r["kind"] == "work" else "сам себе" if r["from_sid"] == sid
                else short_name(r["sname"]) if r["sname"] else "")
         u = uniq_pub(r["uniq"]) if r["uniq"] else None
-        row = {"id": r["id"], "gift": g[0], "i": g[1], "t": g[2], "ts": r["ts"], "note": r["note"] or "", "from": frm,
+        row = {"id": r["id"], "gift": g[0], "i": g[1], "t": g[2], "ts": r["market_ts"] or r["ts"],
+               "note": "" if r["market_from"] else r["note"] or "", "from": frm,
                "uniq": u, "rar": gift_rarity(g[0]), "listed": r["listed"],
                "limited": g[0] in LIMITED_BY or (g[0] in HW_BY and not IMG_LIM[g[0]]["up"]),
                "img": HW_IMG.get(g[0]), "hw": g[0] in HW_BY,
@@ -9786,15 +9815,25 @@ def forbes_view(data, me):
             "sum": data["sum"], "count": data["count"], "month": data["month"]}
 
 
-def market_rows(db, sids, me, e, issued, dem):
-    """Лоты на рынке у учеников sids (одноклассники и сам): скоро закончатся — сверху; ставка, следующая ставка, «купить
-    сразу», ведёт ли ставка me. Для сравнения — цена в магазине
-    (у уникального — с улучшением) и сколько дали бы при продаже сразу."""
-    if not sids:
-        return []
-    rows = db.q(f"""SELECT g.*, s.name FROM gifts g JOIN students s ON s.id = g.student_id
-                    WHERE g.listed IS NOT NULL AND g.sold IS NULL AND g.student_id IN ({','.join('?' * len(sids))})
-                    ORDER BY g.auc_end LIMIT 200""", sids)
+def market_rows(db, me, e, dem, viewer_tid, *, teacher_view=False, after=None):
+    """Страница открытых торгов, упорядоченных по сроку и ID. В режиме учителя видны лоты его учеников."""
+    now = time.time()
+    where = ["g.listed IS NOT NULL", "g.sold IS NULL"]
+    if after and after[0] > now:
+        where.append("(g.auc_end, g.id)>(?,?)")
+        args = list(after)
+    else:
+        where.append("g.auc_end>?")
+        args = [now]
+    if teacher_view:
+        where.append("seller.tid=?")
+        args.append(viewer_tid)
+    rows = db.q(f"""SELECT g.*, seller.name, seller.tid FROM gifts g JOIN ({MARKET_PUPILS}) seller ON seller.id=g.student_id
+                    WHERE {' AND '.join(where)} ORDER BY g.auc_end, g.id LIMIT ?""", (*args, MARKET_PAGE_SIZE + 1))
+    next_page = None
+    if len(rows) > MARKET_PAGE_SIZE:
+        rows.pop()
+        next_page = f"{rows[-1]['auc_end']}:{rows[-1]['id']}"
     out, mv = [], market_vals(db)
     back = {d["gift_id"] for d in db.q("SELECT gift_id FROM market_deals WHERE seller=? AND ts > ?", (me, time.time() - BUYBACK_DAYS * 86400))}
     for r in rows:
@@ -9804,6 +9843,10 @@ def market_rows(db, sids, me, e, issued, dem):
         u = uniq_pub(r["uniq"]) if r["uniq"] else None
         bn = r["buy_now"] if r["buy_now"] and (r["bid_amt"] or 0) < r["buy_now"] else None
         reservation = auc_reservation(db, r) if r["bid_sid"] == me else None
+        quick = None
+        if r["tid"] == viewer_tid:
+            quick = gift_sell_price(g[0], u, e, None, dem, r["paid"], r["up_base"], mv, r["ts"],
+                                    r["market_ts"], r["redeem_basis"], r["upgrade_paid"])
         out.append({"id": r["id"], "gift": g[0], "i": g[1], "t": g[2], "uniq": u, "rar": gift_rarity(g[0]), "start": r["listed"],
                     "img": HW_IMG.get(g[0]), "hw": g[0] in HW_BY,
                     "bid": r["bid_amt"], "bids": r["bid_n"] or 0, "lead": r["bid_sid"] == me, "next": auc_next(r), "buy_now": bn,
@@ -9812,8 +9855,8 @@ def market_rows(db, sids, me, e, issued, dem):
                     "seller": short_name(r["name"]), "shop": retail_price(db, g[0], e, dem) + (upgrade_tariff(g[0]) if u else 0),
                     "guide": market_guide(g[0], u, mv), "typ": portfolio_estimate(g[0], u, r["appraisal_base"], mv), "mk_source": portfolio_source(market_key(g[0], u), mv), "max": JS_SAFE_INTEGER,
                     "chg": market_chg(g[0], u, mv), "mk_ref": market_base(g[0], u, e, dem, r["up_base"], mv), "fee": market_fee(e, r),
-                    "back": r["id"] in back, "quick": gift_sell_price(g[0], u, e, issued, dem, r["paid"], r["up_base"], mv, r["ts"], r["market_ts"], r["redeem_basis"], r["upgrade_paid"])})
-    return out
+                    "back": r["id"] in back, "quick": quick})
+    return out, next_page
 
 
 # ---------------------------------------------------------------- награды профиля

@@ -88,10 +88,15 @@ test('a pupil sees the settled gift price and uses the existing bid toward the b
   }).toEqual([50001, 50001]);
 });
 
-test('a custom bid above the buyout only charges the agreed price and fee', async ({page, context}) => {
+test('a pupil of another teacher can buy a public lot at the buyout price without gaining a gift recipient', async ({page, context}) => {
   const shop = await startFixture({market:true});
   try {
-    await seedBrowser(context, shop);
+    const [buyer, classmate] = shop.participants;
+    await seedBrowser(context, shop, 'pupil', buyer);
+    const buyerWallet = async () => (await (await context.request.get(shop.origin + '/api/gifts')).json());
+    const recipientIds = (await buyerWallet()).mates.map(m => m.sid);
+    expect(recipientIds).toContain(classmate.sid);
+    expect(recipientIds).not.toContain(shop.market.sellerSid);
     await page.goto(shop.origin + '/');
     await page.locator('[data-hub-go="coins"]').click();
     await page.locator('.bx-tabs [data-bx-tab="market"]').click();
@@ -100,10 +105,70 @@ test('a custom bid above the buyout only charges the agreed price and fee', asyn
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', {name:'Поставить', exact:true}).click();
     await expect(page.locator('[data-bx-mine="' + shop.market.lot + '"]')).toBeVisible();
-    const wallet = await (await context.request.get(shop.origin + '/api/gifts')).json();
+    const wallet = await buyerWallet();
     expect(wallet.mine.find(g => g.id === shop.market.lot).paid).toBe(shop.market.price);
     expect(wallet.coins).toBe(0);
+    expect(wallet.mates.map(m => m.sid)).not.toContain(shop.market.sellerSid);
   } finally {
+    await shop.stop();
+  }
+});
+
+test('a live gift update during pagination preserves the requested market page', async ({browser, page, context}) => {
+  const shop = await startFixture({market:true});
+  const teacher = await browser.newContext();
+  let releaseNext;
+  const nextResponse = new Promise(resolve => { releaseNext = resolve; });
+  try {
+    await seedBrowser(context, shop);
+    await seedBrowser(teacher, shop, 'teacher', shop.principal);
+    const inventory = await (await context.request.get(shop.origin + '/api/gifts')).json();
+    const first = inventory.market.find(lot => lot.id === shop.market.lot);
+    const second = {...first, id: first.id + 1000, seller:'Продавец Б.'};
+    const cursor = 'next+/=';
+    await page.route(url => url.pathname === '/api/gifts', async route => {
+      const after = new URL(route.request().url()).searchParams.get('market_after');
+      if (after === null) {
+        return route.fulfill({json:{...inventory, market:[first], market_next:cursor}});
+      }
+      if (after === cursor) {
+        await nextResponse;
+        return route.fulfill({json:{market:[second], market_next:null}});
+      }
+      return route.fulfill({status:400, json:{error:'Неверная страница рынка'}});
+    });
+    const live = page.waitForResponse(response => new URL(response.url()).pathname === '/api/live');
+    await page.goto(shop.origin + '/');
+    await live;
+    await page.locator('[data-hub-go="coins"]').click();
+    const firstPageRefresh = () => page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/gifts' && !url.searchParams.has('market_after');
+    });
+    await Promise.all([firstPageRefresh(), page.locator('.bx-tabs [data-bx-tab="market"]').click()]);
+    const firstRow = page.locator('[data-bx-mk="' + first.id + '"]');
+    const secondRow = page.locator('[data-bx-mk="' + second.id + '"]');
+    await expect(firstRow).toBeVisible();
+    await Promise.all([
+      page.waitForRequest(request => new URL(request.url()).searchParams.get('market_after') === cursor),
+      page.locator('[data-bx-market-page="next"]').click(),
+    ]);
+    // A real grant sends a gift event to this pupil's SSE connection while the next page is still loading.
+    const update = firstPageRefresh();
+    const grant = await teacher.request.post(shop.origin + '/api/admin/gifts/give', {
+      headers:{Origin:shop.origin}, data:{student_id:shop.student.sid, coins:1},
+    });
+    expect(grant.ok()).toBe(true);
+    await update;
+    releaseNext();
+    await expect(secondRow).toBeVisible();
+    await expect(firstRow).toHaveCount(0);
+    await page.locator('[data-bx-market-page="prev"]').click();
+    await expect(firstRow).toBeVisible();
+    await expect(secondRow).toHaveCount(0);
+  } finally {
+    releaseNext();
+    await teacher.close();
     await shop.stop();
   }
 });
