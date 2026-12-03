@@ -166,6 +166,11 @@ def restore_games(tasks):
         for p in t["parts"]:
             sources[p["id"]] = t
 
+    # Independent and restored mini-banks need no FIPI supplement.
+    if not any(f"{bank}:{cards[0][0]}" in sources
+               for bank, groups in ORIGINAL_CARDS.items() for cards in groups):
+        return tasks, {}
+
     replacements, absorbed, legacy = {}, set(), {}
     for parent, (cards, missing) in verified_games().items():
         base = sources.get(parent)
