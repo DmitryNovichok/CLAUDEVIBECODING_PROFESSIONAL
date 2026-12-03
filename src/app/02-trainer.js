@@ -604,7 +604,8 @@
     const list = $('#cond');
     const tmp = document.createElement('div');
     tmp.innerHTML = safeHtml(t.html);
-    const r = findSections(tmp);
+    // В старой выдаче мог быть только №20. Сохраняем все условия, включая правила из №19.
+    const r = cur.parts.length === 3 ? findSections(tmp) : null;
     const parts = cur.parts.map((x, i) => ({ x, i, n: x.p.n }));
     const byQ = new Map();
     let preamble = [];

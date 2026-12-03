@@ -590,6 +590,8 @@
   let student = null;                         // { sid, name, token }
   const TASKS = BANK.tasks;
   const byId = new Map(TASKS.map(t => [t.id, t]));
+  // Только для ранее выданных работ. В подборе новых заданий участвует полная игра.
+  (BANK.legacyGames || []).forEach(t => byId.set(t.id, t));
   // ------------------------------------------------------------ условия: загружаем только нужные задания
   const HTML_LAZY = !!BANK.lazyHtml;
   const htmlPending = new Map();

@@ -2,6 +2,19 @@
 import re
 ALT_RE = re.compile(r"\s+или\s+", re.I)
 
+
+def issued_questions(tasks, issued):
+    """Пары (вопрос, карточка из выдачи). В старых работах из игры могли выдать только часть."""
+    for top in issued:
+        parts = (tasks.get(top) or {}).get("parts")
+        if not parts:
+            yield top, top
+        else:
+            for part in parts:
+                if part.get("id") in tasks:
+                    yield part["id"], top
+
+
 def clean_ans(a):
     """Ответ из банка: в КомпЕГЭ перенос строки иногда записан двумя символами «\\n» — делаем настоящим.
     Иначе у №25 и 27 форма ответа строилась неверно, а верный ответ не засчитывался."""

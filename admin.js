@@ -161,7 +161,7 @@
   function provenanceHtml(a) {
     return a.provenance_label ? `<small class="attempt-provenance" title="Отмечены действия внутри сайта. Сайт не может установить, использовалась ли помощь вне него.">${esc(a.provenance_label)}</small>` : '';
   }
-  const idOf = taskId => String(taskId || '').split(':').slice(1).join(':') || taskId;
+  const idOf = taskId => String(taskId || '').split(':').slice(1).join(':').replace(/:trio$/, '') || taskId;
   const BANK_NAMES = { ege_bank: 'Банк ЕГЭ', kompege_bank: 'КомпЕГЭ', openfipi_bank: 'ФИПИ', egeshka_bank: 'Egeshka' };
 
   // ------------------------------------------------------------ вход
@@ -1207,7 +1207,7 @@
     $('#bldList').hidden = false;                 // лента заданий открыта сразу, без выбора номера
     $('#bldPages').hidden = false;
     $('#bldList').innerHTML = d.tasks.length ? d.tasks.map(x => `<div class="bld-item${inDraft.has(x.id) ? ' in' : ''}">
-        <span class="num-badge sm">${x.n === 19 ? '19–21' : x.n}</span>
+        ${bankTaskBadge(x, true)}
         <div class="bld-item-main"><div class="bld-meta"><button type="button" class="bld-id" data-copy="${esc(idOf(x.id))}" title="Номер задания — нажмите, чтобы скопировать">№ ${esc(idOf(x.id))}</button>
           <b>${esc(x.cname)}</b> ${rankDots(x.r)} ${rateHtml(x)}
           <span class="muted">${esc(x.bank || '')}${x.y ? ' · ' + x.y : ''}${x.old ? ' · старый формат' : ''}</span></div>
@@ -1316,7 +1316,7 @@
       ${total > 1 ? `<div class="bld-tools"><button type="button" class="link-btn" data-sortd="rank">по сложности ↑</button>
         <button type="button" class="link-btn" data-sortd="num">по номерам</button><button type="button" class="link-btn" data-sortd="shuffle">перемешать</button>
         <button type="button" class="link-btn danger" data-sortd="clear">очистить</button></div>` : ''}
-      <ol class="bld-dlist">${D.tasks.map((t, i) => `<li><span class="num-badge sm">${t.n === 19 ? '19–21' : t.n}</span>
+      <ol class="bld-dlist">${D.tasks.map((t, i) => `<li>${bankTaskBadge(t, true)}
         <button type="button" class="task-link" data-task="${esc(t.id)}" title="${esc(t.snip || '')}">${esc(t.cname || '')} ${rankDots(t.r)}<small>${esc((t.snip || '').slice(0, 70))}…</small></button>
         <span class="bld-dtools"><button type="button" class="link-btn" data-mv="${i}:-1" title="Выше">↑</button><button type="button" class="link-btn" data-mv="${i}:1" title="Ниже">↓</button>
         <button type="button" class="link-btn danger" data-del="${i}" title="Убрать">×</button></span></li>`).join('')}</ol>
@@ -1372,6 +1372,12 @@
       toast(n ? `Добавлено случайных: ${n}` : 'Все найденные задания уже в подборке');
     }
   });
+  function bankTaskBadge(t, small = false) {
+    // В старых выданных работах могут встречаться неполные игры.
+    const label = t.parts?.length && t.parts.length < 3
+      ? t.parts.map(p => p.n).join(', ') : numName(t.n || '?');
+    return `<span class="num-badge${small ? ' sm' : ''}${label.length > 2 ? ' long' : ''}">${esc(label)}</span>`;
+  }
   /** Строки ответа: у игры 19–21 ответы лежат в частях — «№19: 31», «№20: 32 37» … */
   const ansRows = t => (t.parts || []).length
     ? t.parts.map(p => `№${p.n}: ${String(p.ans || '').split('\n').filter(Boolean).join(' ') || '—'}`)
@@ -3055,7 +3061,7 @@
         const d = await api('bank/find?q=' + encodeURIComponent(q));
         if ($('#togTask').value.trim() !== q) return;
         TOGS.task = d.id;
-        $('#togTaskInfo').innerHTML = `<b>№ ${esc(d.n)}</b> · ${esc((d.snip || '').slice(0, 140))}`;
+        $('#togTaskInfo').innerHTML = `<b>№ ${esc(numName(d.n))}</b> · ${esc((d.snip || '').slice(0, 140))}`;
       } catch (e) { if ($('#togTask').value.trim() === q) $('#togTaskInfo').textContent = 'Задание не найдено — можно выбрать его уже в сеансе'; }
     }, 350);
   });
@@ -4153,14 +4159,14 @@
       <p class="adm-hint" id="dKindHint">${KINDS[draft.kind || 'self'].hint}</p>
       <div class="adm-draft-row">
         <span class="adm-hint">Добавить случайные:</span>
-        <select class="adm-select" id="dNum">${[...Array.from({ length: 27 }, (_, i) => i + 1), 28].map(n => `<option value="${n}">№${numName(n)}${n === 28 ? ' (архив)' : ''}</option>`).join('')}</select>
+        <select class="adm-select" id="dNum">${PICK_NUMS.map(n => `<option value="${n}">№${numName(n)}${n === 28 ? ' (архив)' : ''}</option>`).join('')}</select>
         <select class="adm-select" id="dCount">${[1, 2, 3, 5, 10].map(k => `<option>${k}</option>`).join('')}</select>
         <button type="button" class="btn" id="dPick">Добавить</button>
         <span class="adm-hint">или по номеру сайта (#123), номеру КомпЕГЭ / коду ФИПИ:</span>
         <input class="inp" id="dFind" placeholder="например 10009" style="width:150px">
         <button type="button" class="btn" id="dFindBtn">Найти</button>
       </div>
-      <ol class="adm-draft-list">${draft.tasks.map((t, i) => `<li><span class="num-badge sm">${t.n || '?'}</span>
+      <ol class="adm-draft-list">${draft.tasks.map((t, i) => `<li>${bankTaskBadge(t, true)}
         <button type="button" class="task-link" data-task="${esc(t.id)}">${esc(t.snip || t.id)}</button>
         <span class="adm-draft-tools"><button type="button" class="link-btn" data-up="${i}" title="Выше">↑</button>
         <button type="button" class="link-btn danger" data-rm="${i}" title="Убрать">×</button></span></li>`).join('')}</ol>
@@ -5030,6 +5036,18 @@
   });
 
   // ------------------------------------------------------------ просмотр задания
+  function bankSolutionsHtml(t) {
+    const solutions = new Map();
+    if (t.sol) solutions.set(t.sol, []);
+    for (const part of t.parts || []) {
+      if (!part.sol || part.sol === t.sol) continue;
+      if (!solutions.has(part.sol)) solutions.set(part.sol, []);
+      solutions.get(part.sol).push(part.n);
+    }
+    return Array.from(solutions, ([html, nums]) =>
+      `<details class="solution"><summary>Решение${nums.length ? ' №' + esc(nums.join(', ')) : ''}</summary><div class="cond">${safeHtml(html)}</div></details>`
+    ).join('');
+  }
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-task]');
     if (!b) return;
@@ -5037,11 +5055,11 @@
       const t = await api('task?id=' + encodeURIComponent(b.dataset.task));
       const rows = ansRows(t);
       $('#taskBody').innerHTML = `
-        <div class="adm-task-meta"><span class="num-badge">${t.n}</span>${esc(BANK_NAMES[t.bank] || t.bank)} · ${esc(idOf(t.id))}${t.src ? ' · ' + esc(t.src) : ''}${t.link ? ` · <a href="${esc(t.link)}" target="_blank" rel="noopener">на сайте источника</a>` : ''}</div>
+        <div class="adm-task-meta">${bankTaskBadge(t)}${esc(BANK_NAMES[t.bank] || t.bank)} · ${esc(idOf(t.id))}${t.src ? ' · ' + esc(t.src) : ''}${t.link ? ` · <a href="${esc(t.link)}" target="_blank" rel="noopener">на сайте источника</a>` : ''}</div>
         <article class="cond">${safeHtml(t.html)}</article>
         ${(t.att || []).length ? `<div class="files"><span>Файлы:</span>${t.att.map(a => `<a class="file" href="${esc(a.href)}" target="_blank" rel="noopener">${esc(a.name)}</a>`).join('')}</div>` : ''}
         <div class="feedback show ok adm-task-ans"><div class="fb-title">Ответ</div><div class="right-answer" style="display:inline-block">${rows.map(esc).join('<br>')}</div></div>
-        ${t.sol ? `<details class="solution"><summary>Решение</summary><div class="cond">${safeHtml(t.sol)}</div></details>` : ''}
+        ${bankSolutionsHtml(t)}
         <form class="adm-box tsol-form" id="tsolForm" data-id="${esc(t.id)}">
           <h3 class="adm-h3" style="margin:0">Ваше решение</h3>
           <p class="fm-note">Код или объяснение. Ученики увидят его после того, как ответят на это задание.</p>

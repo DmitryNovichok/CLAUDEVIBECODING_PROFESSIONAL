@@ -11,6 +11,7 @@ import json
 import secrets
 import time
 import lab13
+from learning import issued_questions
 
 
 STRICT_ASSIGNMENT_PATHS = frozenset({
@@ -252,9 +253,8 @@ class LearningAttemptHTTPHandlers:
             res = json.loads(run["result"] or "{}")
             answers = json.loads(run["answers"] or "{}")
             items = []
-            for k in svc.asg_items(real):
+            for k, top in issued_questions(svc.bank.tasks, real):
                 t = svc.bank.tasks.get(k) or {}
-                top = t.get("group") or k
                 code = svc.asg_code(db, a, s["id"], top, run)
                 it = self.with_answer_s(s, {"task": svc.bank.pid(k), "top": svc.bank.pid(top), "n": t.get("n"),
                                             "mine": (answers.get(k) or {}).get("a") or "", "credit": res.get(k),
@@ -293,7 +293,7 @@ class LearningAttemptHTTPHandlers:
             answers = json.loads(run["answers"] or "{}")
             tid = svc.bank.real(data.get("task")) or ""
             t = svc.bank.tasks.get(tid)
-            if not t or (tid not in real and t.get("group") not in real):
+            if not t or (tid not in real and tid not in svc.asg_items(real)):
                 return self.err(404, "Такого задания в самостоятельной нет")
             if t.get("parts"):
                 return self.err(400, "вопросы 19–21 сдаются по отдельности")
@@ -342,11 +342,11 @@ class LearningAttemptHTTPHandlers:
         expired = bool(e["save_protocol"]) and elapsed > svc.exam_limit_sec
         show = spent >= svc.exam_min_sec_for_answers
         items = json.loads(e["saved_answers"] or "[]") if expired else svc.exam_input(data)
-        issued = set(json.loads(e["tasks"])) if e["tasks"] else None
+        issued = svc.asg_items(json.loads(e["tasks"])) if e["tasks"] else None
+        allowed = set(issued or [])
         # A tab open during rollout can submit the original references only for that
         # pupil's own previously issued exam, including the server's saved answers.
         if issued and e["started"] < float(db.setting("pupil_task_codes_v1") or 0):
-            allowed = set(svc.asg_items(issued))
             for item in items:
                 old = item.get("task")
                 if isinstance(old, str) and old.startswith("t"):
@@ -354,7 +354,7 @@ class LearningAttemptHTTPHandlers:
                     if real in allowed:
                         item["task"] = svc.bank.pid(real)
         present = {svc.bank.real(it.get("task")) for it in items}
-        for tid in svc.asg_items(json.loads(e["tasks"] or "[]")):
+        for tid in issued or []:
             if tid not in present:
                 items.append({"task": svc.bank.pid(tid), "answer": ""})
         results, primary, seen, nums = [], 0, set(), set()
@@ -365,7 +365,7 @@ class LearningAttemptHTTPHandlers:
             t = svc.bank.tasks.get(tid)
             if not t or t.get("parts") or tid in seen or t.get("n") in nums:
                 continue                      # по одному заданию на номер, как на экзамене
-            if issued is not None and (t.get("group") or tid) not in issued:
+            if issued is not None and tid not in allowed:
                 continue                      # чужое задание в вариант не подставить — ни балла, ни ответа
             if issued is None and svc.strict_locked(db, s, t.get("group") or tid):
                 continue                      # вариант старого образца: задания идущей самостоятельной — без ответа
