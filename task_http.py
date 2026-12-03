@@ -10,6 +10,7 @@ import json
 import math
 import time
 from economy import atomic_response
+from learning import issued_questions
 
 TASK_ACTION_PATHS = frozenset(('/api/open', '/api/check', '/api/hint', '/api/reveal'))
 
@@ -37,8 +38,9 @@ class TaskHTTPServices:
     strict_locked: Any
 
 
-def assignment_action_error(work, task, data):
-    if not work or (task.get('group') or task['id']) not in json.loads(work['tasks'] or '[]'):
+def assignment_action_error(work, task, data, tasks):
+    issued = json.loads(work['tasks'] or '[]') if work else []
+    if task['id'] not in issued and not any(k == task['id'] for k, _ in issued_questions(tasks, issued)):
         return 404, 'Задание этой работы не найдено'
     if work['strict'] or work['kind'] == 'lab13':
         return 403, 'Это задание сдаётся внутри работы'
@@ -89,7 +91,7 @@ class TaskHTTPHandlers:
                 work = svc.app.db.q("""SELECT tasks,strict,closed,due,kind,created FROM assignments
                                        WHERE id=? AND class_id=? AND (student_id IS NULL OR student_id=?)""",
                                     (assignment, pupil['class_id'], pupil['id']), one=True)
-                error = assignment_action_error(work, task, data)
+                error = assignment_action_error(work, task, data, svc.app.bank.tasks)
                 if error:
                     return self.err(*error)
                 # SQLite can reuse a deleted assignment id. Never revive that work's unfinished turn.

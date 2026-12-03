@@ -33,6 +33,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from game_bank import SEP, desc_key, linked_base_text, make_game, plain_key, restore_games, verified_parents
+
 HERE = Path(__file__).resolve().parent
 DEFAULT_BANKS = ["ege_bank", "kompege_bank", "openfipi_bank"]
 BANK_TITLES = {"ege_bank": "Банк ЕГЭ", "kompege_bank": "КомпЕГЭ", "openfipi_bank": "ФИПИ"}
@@ -288,119 +290,21 @@ def classify_format(n, text):
 
 
 # ---------------------------------------------------------------- 19–21 одной страницей
-SEP = '<hr class="subtask-sep">'
-
-
-def plain_key(h):
-    txt = H.unescape(re.sub(r"<[^>]+>", " ", h or "")).lower().replace("ё", "е")
-    return re.sub(r"[^0-9a-zа-я]+", "", txt)
-
-
-def linked_base_text(h):
-    """Текст подставленного условия №19 в задании 20/21 из OpenFIPI."""
-    if not h.lstrip().startswith('<div class="linked-task">') or SEP not in h:
-        return None
-    base = h.split(SEP, 1)[0]
-    base = re.sub(r"<p><b>Задание 19 \(условие игры\)</b></p>", "", base, count=1)
-    return plain_key(base)
-
-
-QWORDS = re.compile(r"Будем говорить|Известно|Укажите|Найдите|Определите|Для игры|Выясните|Сколько|Какое|Каком|Какой|Каким|"
-                    r"Необходимо|Требуется|Назовите|Запишите|Найти|Определить", re.I)
-BLOCK_RE = re.compile(r"<(p|ul|ol|pre|table|blockquote)\b[^>]*>.*?</\1>", re.S | re.I)
-
-
-def desc_key(h):
-    """Описание игры — текст до первого вопроса («Известно…», «Найдите…», «Будем говорить…»)."""
-    plain = H.unescape(re.sub(r"<[^>]+>", " ", h or ""))
-    k = plain_key(QWORDS.split(plain, maxsplit=1)[0])
-    return k if len(k) >= 60 else None
-
-
-def strip_shared(first_html, h):
-    """Убрать из текста части начальные абзацы, которые уже есть в первой части (общее условие игры).
-    Абзацы могут быть разбиты по-разному, поэтому проверяем, что текст абзаца входит в текст первой части."""
-    first_plain = plain_key(first_html)
-    blocks = [b.group(0) for b in BLOCK_RE.finditer(h)]
-    k = 0
-    while k < len(blocks):
-        pk = plain_key(blocks[k])
-        if pk and not (len(pk) >= 15 and pk in first_plain):
-            break
-        k += 1
-    if 0 < k < len(blocks):
-        return "".join(blocks[k:])
-    return h
-
-
-def make_game(bank, parts):
-    """Собрать задание «19–21» из частей (1–3 штуки)."""
-    seen, uniq = set(), []
-    for p in sorted(parts, key=lambda t: t["n"]):
-        if p["n"] in seen:
-            continue
-        seen.add(p["n"])
-        uniq.append(p)
-    parts = uniq
-    first = parts[0]
-    htmls = [p["html"] for p in parts]
-    if len(parts) == 1:
-        html = first["html"]
-    elif all(plain_key(h) == plain_key(htmls[0]) for h in htmls):
-        html = first["html"]                      # банк ЕГЭ: одно условие на все три вопроса
-    else:
-        common, qs = None, []
-        for p in parts:
-            h = p["html"]
-            if h.lstrip().startswith('<div class="linked-task">') and SEP in h:
-                base, q = h.split(SEP, 1)
-                if common is None and not any(x["n"] == 19 for x in parts):
-                    common = base                 # №19 нет — условие игры берём из подстановки
-            elif SEP in h:
-                c, q = h.split(SEP, 1)            # КомпЕГЭ: общее условие + подвопрос
-                common = common if common is not None else c
-                q = re.sub(r'^\s*<div class="subtask">(.*)</div>\s*$', r"\1", q, flags=re.S)
-            else:
-                q = h if not qs else strip_shared(parts[0]["html"], h)   # без повтора условия игры
-            qs.append((p["n"], q))
-        html = (common or "") + "".join(f'<h3 class="gq-title">Задание {n}</h3>{q}' for n, q in qs)
-    raw = first["id"].split(":", 1)[1].split("#")[0]
-    g = {"id": f"{bank}:game:{raw}", "n": 19, "bank": bank, "html": html, "parts": []}
-    for p in parts:
-        part = {"id": p["id"], "n": p["n"], "ans": p["ans"]}
-        if p.get("sol"):
-            part["sol"] = p["sol"]
-        g["parts"].append(part)
-    for k in ("topic", "lv", "src", "link", "video", "y", "dt", "fmt"):
-        v = next((p[k] for p in parts if p.get(k)), None)
-        if v:
-            g[k] = v
-    ds = [p["d"] for p in parts if p.get("d")]
-    if ds:
-        g["d"] = max(ds)
-    att, hrefs = [], set()
-    for p in parts:
-        for a in p.get("att") or []:
-            if a["href"] not in hrefs:
-                hrefs.add(a["href"])
-                att.append(a)
-    if att:
-        g["att"] = att
-    return g
-
-
 def group_games(tasks, debug=None):
     """Задания 19, 20, 21 про одну игру → одно задание с тремя частями."""
     rest, by_bank = [], defaultdict(list)
     for t in tasks:
         (by_bank[t["bank"]] if t["n"] in (19, 20, 21) else rest).append(t)
-    games, sizes = [], Counter()
+    games = []
+    parents = verified_parents()
     for bank, ts in by_bank.items():
         key = {}
         # 1) явная связь: подзадачи КомпЕГЭ (id#1, #2, #3) и поле group у OpenFIPI
         bases = {t["id"].split("#")[0] for t in ts if "#" in t["id"]}
         for t in ts:
-            if t.get("grp"):
+            if t["id"] in parents:
+                key[t["id"]] = parents[t["id"]]
+            elif t.get("grp"):
                 key[t["id"]] = t["grp"]
             elif t["id"].split("#")[0] in bases:
                 key[t["id"]] = t["id"].split("#")[0]
@@ -499,13 +403,19 @@ def group_games(tasks, debug=None):
             grp[key.get(t["id"], "solo:" + t["id"])].append(t)
         for gkey, parts in grp.items():
             g = make_game(bank, parts)
-            sizes[len(g["parts"])] += 1
             if debug is not None:
                 debug.append({"bank": bank, "key": gkey, "game": g["id"],
                               "parts": [(p["id"], p["n"], p["ans"]) for p in parts],
                               "kept": [(p["id"], p["n"]) for p in g["parts"]]})
             games.append(g)
-    return rest + games, sizes
+    games, _ = restore_games(games)
+    complete = []
+    for g in games:
+        if [p["n"] for p in g["parts"]] != [19, 20, 21]:
+            print(f"! Пропущена неполная игра: {g['id']}", file=sys.stderr)
+            continue
+        complete.append(g)
+    return rest + complete, Counter({3: len(complete)})
 
 
 def dedup_key(t):
@@ -1112,7 +1022,7 @@ def main():
         for t in all_tasks:
             sig = dedup_key(t)
             first = seen_sig.get(sig)
-            if first and first["bank"] != t["bank"]:
+            if first and first["bank"] != t["bank"] and not t["id"].endswith(":trio"):
                 dup_count[t["bank"]] += 1
                 # у копии могут быть решение или видео — переносим, если у первого их нет
                 for k in ("sol", "video"):

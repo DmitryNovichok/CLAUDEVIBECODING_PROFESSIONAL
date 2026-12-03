@@ -9,8 +9,8 @@
       "source": "016eec5301b0171a4ab3e146b18dc5ccc86f28574bbd44848440688bbe443ef1"
     },
     "admin.js": {
-      "min": "99b2899fb468cfbdaa2d3129deaeccc5b98aa5c5c1c2300ef65c9f6f02099191",
-      "source": "b09d395a931710b57633aff9ebcd343ba52385c9ad2a91b309a903a635ab47a9"
+      "min": "8dcc6af74940c546e43b957c1f54c540e1fc604f21faaeac7ced50e6f9199460",
+      "source": "e510ad4c1708e9d2b20b26390df9528c9e9e9fbad6b1a3a51a89a79833ad94e8"
     },
     "app-exams.js": {
       "min": "e0c018dbd118486f13e4f966949aeb07d28f9479ea702d82e8be212d21377d1c",
@@ -21,12 +21,12 @@
       "source": "ad2e900f81b8049ab758c909ebbfef3aa6938a5303b365704dd13968fcc0ec3b"
     },
     "app.js": {
-      "min": "6b5775856bc9dd6861f5f5cb19fca2604cb95c589e0019917e42d7e2b66729e2",
-      "source": "1a8fc8acf88f98cbb4c91b5406fd44e2add4bc7075ee6c676ab911f09e85b5cc"
+      "min": "26c92f495a7e5a909d4005d14bbac08282732476de532c7363372f8eabf92346",
+      "source": "e01bf1281bafe8e25a19689b78700a1d2bb465bb46cc6d0e0153f6657f6e9050"
     },
     "changelog-loader.js": {
-      "min": "9bc407d84509a13564e8a6fce44b09716f0fe0c90293b4b5209cdc5af74ed3e1",
-      "source": "9be6e76b8c04b31dbcb5765023d796db7a92cc7c0d88547b01241ed89a92f85d"
+      "min": "87e4b1c9c68c46460fa4c314e884d7548bedead2b286b9229169b641d8d349e9",
+      "source": "1e0429f9585c51e789ce50fea5b6446b45413f939b373e4b5a0b79fb357f70f2"
     },
     "help.css": {
       "min": "a089bb38cfe74322f9b42251f2af07bb01bc4d0211bc647b215d781872853bbe",

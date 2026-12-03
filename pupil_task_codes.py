@@ -88,7 +88,9 @@ def legacy_references(db, bank, sid):
         real = bank.stored_real(row['ref'])
         if real not in bank.tasks:
             continue
-        parent = bank.tasks[real].get('group') or real
+        # Old drafts belong to the exact card issued, including a partial game.
+        card = bank.tasks[real]
+        parent = real if card.get('parts') else card.get('group') or real
         task = bank.tasks.get(parent) or {}
         for tid in (parent, *(p['id'] for p in task.get('parts', []))):
             legacy = bank.stored_pid(tid)

@@ -68,7 +68,7 @@ from task_http import TaskHTTPHandlers, TaskHTTPServices, TASK_ACTION_PATHS
 import api_access
 import ranking_rules
 from bank_http import BankHTTPHandlers, BankHTTPServices
-from learning import clean_ans, tokens, alternatives, shape_of, ege_points, answer_credit, _credit
+from learning import clean_ans, tokens, alternatives, shape_of, ege_points, answer_credit, _credit, issued_questions
 from learning_access import lab_access, ard_access, im_access
 import im                                         # noqa: E402  «Интеллектуальный мегаполис»: тренировка и пробный вариант
 import buglab
@@ -93,6 +93,7 @@ from economy import atomic, financial_path, atomic_response
 import signal
 
 import clusters                                   # noqa: E402  тип задания и сложность (clusters.py рядом с сервером)
+from game_bank import restore_games
 import kim                                        # noqa: E402  нумерация КИМ-2027: 10→13, 13→23, 23 → архив 23_old
 import together                                   # noqa: E402  совместный сеанс: код и доска (together.py рядом с сервером)
 
@@ -1554,10 +1555,11 @@ class Bank:
         q = re.sub(r"^.*[?&]id=", "", str(q or "").strip().lstrip("№").strip()).lower()
         if not q:
             return None
+        q = re.sub(r"^https?://[^/]+/task/([^/?#]+).*", r"\1", q)
         m = re.fullmatch(r"#\s*0*(\d{1,7})", q)
         if m:
             rid = self.by_sn.get(int(m.group(1)))
-            return rid if rid in self.tasks else None
+            return (self.tasks[rid].get("group") or rid) if rid in self.tasks else None
         tail = lambda i: i.split(":", 1)[-1].lower()
         hits = [i for i in self.tasks if i.lower() == q or tail(i) == q]
         if not hits and len(q) >= 4:
@@ -1669,6 +1671,15 @@ class Bank:
                 except (ValueError, KeyError, OSError) as e:
                     print(f"! Дополнительный банк не прочитан ({f.name}): {e}", flush=True)
                     return bool(self.tasks)
+            try:
+                data["tasks"], legacy = restore_games(data.get("tasks", []))
+            except (OSError, ValueError, KeyError) as e:
+                print(f"! Не удалось собрать игры №19–21: {e}", flush=True)
+                return bool(self.tasks)
+            counts = Counter(t.get("bank") for t in data["tasks"])
+            for b in data.get("banks", []):
+                b["count"] = counts[b.get("id")]
+            self.legacy_games = legacy
             self.tasks = {}
             self._snips = {}
             self.files = {}
@@ -1683,7 +1694,18 @@ class Bank:
                 print(f"Банк: задание {tid} перенесено из №{was} в №{now_n}", flush=True)
             clusters.annotate(data.get("tasks", []))   # тип задания внутри номера (c) и сложность 1–5 (r)
             self.titles = {b.get("id"): b.get("title") for b in data.get("banks", [])}
-            self.assign_sn(data.get("tasks", []), [b.get("id") for b in data.get("banks", [])])
+            # Keep existing site numbers. Searching any former number opens the whole game.
+            numbered = []
+            for t in data["tasks"]:
+                if t["id"] in legacy:
+                    numbered.extend(dict(id=i, n=19, bank=t["bank"]) for i in legacy[t["id"]])
+                else:
+                    numbered.append(t)
+            self.assign_sn(numbered, [b.get("id") for b in data.get("banks", [])])
+            for tid, cards in legacy.items():
+                first = next(iter(cards))
+                if first in self.sn:
+                    self.sn[tid] = self.sn[first]
             self.fam = task_families(data.get("tasks", []))
             for t in data.get("tasks", []):
                 if t.get("id") in ANS_FIX:
@@ -1726,7 +1748,22 @@ class Bank:
             # Индекс номеров не содержит готового ответа со всеми условиями.
             self.html_pub = {pid: h for chunk in html_by_n.values() for pid, h in chunk.items()}
             self.html_n = {str(n): tuple(chunk) for n, chunk in html_by_n.items()}
-            pub = dict(data, tasks=pub_tasks, srv=True, lazyHtml=True, clusters=clusters.catalog())
+            # Issued cards keep their original answer fields; the complete text is
+            # available by ID. They never enter the selection or random pools.
+            old_public = []
+            for tid, cards in legacy.items():
+                t, p = self.tasks[tid], self.pubs[tid]
+                for old, ids in cards.items():
+                    parts = [a for a in t["parts"] if a["id"] in ids]
+                    self.tasks[old] = dict(t, id=old, group=tid, parts=parts)
+                    public_ids = {self.stored_pid(i) for i in ids}
+                    prev = dict(p, id=self.stored_pid(old),
+                                parts=[a for a in p["parts"] if a["id"] in public_ids])
+                    self.pubs[old] = prev
+                    self.html_pub[prev["id"]] = p["html"]
+                    old_public.append({k: v for k, v in prev.items() if k != "html"})
+            pub = dict(data, tasks=pub_tasks, legacyGames=old_public, srv=True,
+                       lazyHtml=True, clusters=clusters.catalog())
             raw = ("window.EGE_BANK = " + json.dumps(pub, ensure_ascii=False, separators=(",", ":")) + ";\n").encode("utf-8")
             self.public_raw = raw
             self.public_gz = gzip.compress(raw, 6)
@@ -5985,9 +6022,9 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             t = APP.bank.tasks.get(APP.bank.real(qs.get("id")) or "")      # и открытый код из обращения ученика
             if not t:
                 return self.err(404, "задание не найдено (банк мог быть пересобран)")
-            own = db.q("SELECT text FROM tsolutions WHERE teacher_id=? AND task_id IN (?, ?)",
-                       (self.T["id"], t["id"], t.get("group") or ""), one=True)
-            return self.send_json(dict(t, teacher_sol=own["text"] if own else None))
+            own = own_solution(t, self.T["id"])
+            t = APP.bank.tasks.get(t.get("group"), t)
+            return self.send_json(dict(t, teacher_sol=own))
 
         if path == "/api/admin/task-solution" and method == "POST":
             APP.bank.ensure()
@@ -7108,7 +7145,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     pool = bank_pool({n}, authored_ok=bool(self.T["authored"]))
                     pick = secrets.SystemRandom().sample(pool, min(8, len(pool)))
                     return self.send_json({"tasks": [item(i, "случайное") for i in pick]})
-                rid = q if q in APP.bank.tasks else APP.bank.find(q)
+                rid = APP.bank.find(q)
                 return self.send_json({"tasks": [item(rid)] if rid else []})
             if not sids:
                 return self.send_json({"tasks": []})
@@ -7128,7 +7165,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             # задание для подборки: по номеру КомпЕГЭ, коду ФИПИ или id из журнала
             APP.bank.ensure()
             q = str(qs.get("q") or "").strip()
-            rid = q if q in APP.bank.tasks else APP.bank.find(q)
+            rid = APP.bank.find(q)
             if not rid:
                 return self.err(404, "Задание не найдено")
             t = APP.bank.tasks[rid]
@@ -7137,7 +7174,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
         if path == "/api/admin/bank/pick":
             # случайные задания нужного номера (актуального формата, без частей 19–21 по отдельности)
             APP.bank.ensure()
-            n = to_int(qs.get("n"))
+            n = n_key(to_int(qs.get("n")))
             k = min(max(to_int(qs.get("count")) or 1, 1), 30)
             skip = set(str(qs.get("skip") or "").split(","))
             pool = [tid for tid in bank_pool({n}, authored_ok=bool(self.T["authored"])) if tid not in skip]
@@ -7205,7 +7242,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             if not APP.bank.ensure():
                 return self.err(503, "банк заданий не собран")
             lst = lambda k: [x for x in str(qs.get(k) or "").split(",") if x]
-            nums = {to_int(x) for x in lst("n")}
+            nums = {n_key(to_int(x)) for x in lst("n")}
             cls_keys, ranks, banks = set(lst("c")), {to_int(x) for x in lst("r")}, set(lst("bank"))
             y0, y1 = to_int(qs.get("y0")), to_int(qs.get("y1"))
             fmt, rate, q = qs.get("fmt") or "actual", qs.get("rate") or "", (qs.get("q") or "").strip().lower().replace("ё", "е")
@@ -7215,8 +7252,9 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
             if skip_class and self.sees_class(skip_class):
                 ids = [r["id"] for r in db.q("SELECT id FROM students WHERE class_id=?", (skip_class,))]
                 if ids:
-                    solved_by_class = {r["t"] for r in db.q(
+                    solved_by_class = {canonical_task_id(r["t"]) for r in db.q(
                         f"SELECT DISTINCT COALESCE(grp, task_id) AS t FROM attempts WHERE score > 0 AND student_id IN ({','.join('?' * len(ids))})", ids)}
+            match = APP.bank.find(q) if q else None
             out, facet_c, facet_r = [], {}, {}
             for tid, t in APP.bank.tasks.items():
                 if t.get("group"):
@@ -7247,7 +7285,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                         continue
                 if tid in solved_by_class:
                     continue
-                if q and q not in clusters.plain(t.get("html")) and q not in tid.lower():
+                if q and tid != match and q not in tid.lower() and q not in clusters.plain(t.get("html")):
                     continue
                 # счётчики у кнопок фильтра: сколько найдётся, если включить эту кнопку (без учёта своего же фильтра)
                 if ok_r:
@@ -7306,15 +7344,26 @@ REASONS = {"exam": "вариант ЕГЭ", "search": "найдено поиск
            "tog": "решено с учителем", "": ""}
 
 
+def own_solution(t, teacher_id):
+    tid = t.get("id")
+    parent = t.get("group") or tid
+    old = getattr(APP.bank, "legacy_games", {}).get(parent, {})
+    keys = [parent, tid] + [i for i, parts in old.items() if tid == parent or tid in parts]
+    for key in dict.fromkeys(keys):
+        if key:
+            r = APP.db.q("SELECT text FROM tsolutions WHERE teacher_id=? AND task_id=?", (teacher_id, key), one=True)
+            if r:
+                return r["text"]
+    return None
+
+
 def teacher_solution(t, teacher_id=None):
     """Решение учителя к заданию (для вопросов 19–21 — к игре целиком): своего учителя, иначе главного."""
     ids = [teacher_id, main_teacher()["id"]] if teacher_id else [main_teacher()["id"]]
     for who in dict.fromkeys(ids):
-        for tid in (t.get("id"), t.get("group")):
-            if tid:
-                r = APP.db.q("SELECT text FROM tsolutions WHERE teacher_id=? AND task_id=?", (who, tid), one=True)
-                if r:
-                    return r["text"]
+        solution = own_solution(t, who)
+        if solution:
+            return solution
     return None
 
 
@@ -11573,7 +11622,9 @@ def task_rates(db):
                          WHERE (gave_up = 0 OR gave_up IS NULL)
                          AND student_id NOT IN (SELECT id FROM students WHERE name_key LIKE 'demo:%')
                          GROUP BY COALESCE(grp, task_id)"""):
-            data[r["t"]] = (r["n"], r["ok"] or 0)
+            key = canonical_task_id(r["t"])
+            n, ok = data.get(key, (0, 0))
+            data[key] = (n + r["n"], ok + (r["ok"] or 0))
         _RATES.update(ts=time.time(), data=data)
     return _RATES["data"]
 
@@ -11758,6 +11809,7 @@ def asg_archive_html(db, teacher, asg_ids):
     for a in asgs:
         real = [i for i in json.loads(a["tasks"] or "[]") if i in tasks]
         items = asg_items(real)
+        parents = dict(issued_questions(tasks, real))
         studs = db.q("""SELECT id, name FROM students WHERE class_id=? AND (? IS NULL OR id=?)
                         AND (? != 'lab13' OR COALESCE(is_teacher, 0)=0) ORDER BY name""",
                      (a["class_id"], a["student_id"], a["student_id"], a["kind"] or "self"))
@@ -11825,7 +11877,7 @@ def asg_archive_html(db, teacher, asg_ids):
                    + f'<br>Сформировано: {_hm(time.time())}</p>']
             for j, (k, val, ans, ms, ts, cnt) in enumerate(per, 1):
                 t = tasks.get(k) or {}
-                grp = t.get("group") or k
+                grp = parents[k]
                 st_word = "не решал" if val is None else "Верно" if val == 1 else "Половина" if val == 0.5 else "Неверно"
                 code = asg_code(db, a, m["id"], grp, run) or asg_code(db, a, m["id"], k, run)
                 lab = label(tasks.get(grp) or t)
@@ -11886,12 +11938,12 @@ pre{background:#f7f8fb;border:1px solid #e5e7eb;padding:8px 10px;white-space:pre
 
 def asg_items(real):
     """Что сдаётся в контрольной: задания, а у 19–21 — каждый вопрос отдельно."""
-    out = []
-    for i in real:
-        t = APP.bank.tasks.get(i) or {}
-        parts = [p.get("id") for p in (t.get("parts") or []) if p.get("id") in APP.bank.tasks]
-        out += parts if t.get("parts") else [i]
-    return out
+    return [k for k, _ in issued_questions(APP.bank.tasks, real)]
+
+
+def canonical_task_id(tid):
+    """Вопрос 19–21 и старая частичная карточка относятся к одной игре."""
+    return (APP.bank.tasks.get(tid) or {}).get("group") or tid
 
 
 def asg_grading(a):
@@ -12082,7 +12134,7 @@ def similar_tasks(db, sid, src_ids, per, exclude, authored_ok):
     """Похожие задания: тот же номер и тот же тип (кластер), из общего банка, ещё не решённые учеником."""
     solved = {r["t"] for r in db.q("SELECT DISTINCT COALESCE(grp, task_id) AS t FROM attempts WHERE student_id=? AND score>0", (sid,))}
     rnd = secrets.SystemRandom()
-    out, used = [], set(exclude)
+    out, used = [], {canonical_task_id(tid) for tid in exclude}
     for k in src_ids:
         t = APP.bank.tasks.get(k) or {}
         top = t.get("group") or k
@@ -13057,20 +13109,20 @@ def exam_pick(db, s):
     """Вариант ЕГЭ выбирает сервер: по заданию на номер (19–21 — одной игрой) из общего банка.
     Сначала нерешённые; верно решённые в последних 3 вариантах — пропускаем; задания идущей самостоятельной — никогда."""
     authored = bool(teacher_of(s)["authored"])
-    solved = {r["t"] for r in db.q("""SELECT DISTINCT COALESCE(grp, task_id) AS t FROM attempts
+    solved = {canonical_task_id(r["t"]) for r in db.q("""SELECT DISTINCT COALESCE(grp, task_id) AS t FROM attempts
                                       WHERE student_id=? AND score>0""", (s["id"],))}
     last = [r["id"] for r in db.q("""SELECT id FROM exams WHERE student_id=? AND finished IS NOT NULL
                                     ORDER BY finished DESC LIMIT 3""", (s["id"],))]
     recent = set()
     if last:
-        recent = {r["t"] for r in db.q(f"""SELECT DISTINCT COALESCE(grp, task_id) AS t FROM attempts WHERE score>0
+        recent = {canonical_task_id(r["t"]) for r in db.q(f"""SELECT DISTINCT COALESCE(grp, task_id) AS t FROM attempts WHERE score>0
                                           AND exam IN ({','.join('?' * len(last))})""", last)}
     locked = set()
     if s["class_id"]:
         for a in db.q("SELECT id, tasks FROM assignments WHERE class_id=? AND strict=1 AND closed IS NULL", (s["class_id"],)):
             run = db.q("SELECT finished FROM asg_runs WHERE asg_id=? AND student_id=?", (a["id"], s["id"]), one=True)
             if not run or not run["finished"]:
-                locked |= set(json.loads(a["tasks"] or "[]"))
+                locked.update(canonical_task_id(i) for i in json.loads(a["tasks"] or "[]"))
     rnd = secrets.SystemRandom()
     groups = any(t.get("parts") for t in APP.bank.tasks.values())
     out = []
@@ -13092,9 +13144,10 @@ def strict_locked(db, s, real_id):
     """Задание из незавершённой контрольной класса: проверять его в тренировке нельзя, пока ученик её не сдал."""
     if not s["class_id"]:
         return False
+    real_id = canonical_task_id(real_id)
     for a in db.q("""SELECT id, tasks FROM assignments WHERE class_id=? AND strict=1 AND closed IS NULL
                      AND (student_id IS NULL OR student_id=?)""", (s["class_id"], s["id"])):
-        if real_id in json.loads(a["tasks"] or "[]"):
+        if any(canonical_task_id(i) == real_id for i in json.loads(a["tasks"] or "[]")):
             run = db.q("SELECT finished FROM asg_runs WHERE asg_id=? AND student_id=?", (a["id"], s["id"]), one=True)
             if not run or not run["finished"]:
                 return True

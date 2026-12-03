@@ -48,6 +48,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse, unquote
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
+from game_links import TASK_HREF, clean_game_links, game_links
+
 HERE = Path(__file__).resolve().parent
 BASE = "https://openfipi.devinf.ru"
 # те же заголовки, что у разведчика (с ними сайт отдаёт обычные страницы)
@@ -208,7 +210,7 @@ def parse_list_page(s):
         if "<!-- Текст задания -->" not in box:
             continue
         head, body = box.split("<!-- Текст задания -->", 1)
-        idm = re.search(r'href="/task/([^"/?#]+)"', head) or \
+        idm = TASK_HREF.search(head) or \
             re.search(r'<span class="tag is-dark[^"]*">\s*([^<\s]+)\s*</span>', head)
         num = re.search(r"№\s*(\d+)", head)
         if not idm or not num:
@@ -485,6 +487,7 @@ class Parser:
                 print(f"   обработано {done} из {len(wanted)} · запросов {self.net.requests} · {el / 60:.0f} мин", flush=True)
 
         print("3) Картинки, файлы, связка заданий 19–21…", flush=True)
+        self.fix_numbers(items)    # ссылки видны и на индивидуальной странице задания
         by_id = {it["id"]: it for it in items.values()}
         written = Counter()
         existing = {f.name: f for f in (self.out / "tasks").rglob("*.json")}
@@ -537,15 +540,21 @@ class Parser:
 
     def fix_numbers(self, items):
         """Сайт иногда помечает задание 21 как «№ 20». Исправляем:
-        1) по абзацу «Задание 21 <ссылка на это же задание>» в тексте;
+        1) по подписи ссылки на это задание у любого из вопросов игры;
         2) по тексту: в №21 спрашивают про выигрышную стратегию Вани."""
+        numbers = defaultdict(set)
+        for it in items.values():
+            if it["n"] in (19, 20, 21):
+                for n, tid in game_links(it["html"]):
+                    if n:
+                        numbers[tid].add(n)
         for it in items.values():
             if it["n"] not in (19, 20, 21):
                 continue
-            own = None
-            for m in re.finditer(r"Задание\s*(\d+)\s*(?:&nbsp;|\s)*<a\s[^>]*href=\"[^\"]*/task/([^\"/?#]+)\"", it["html"]):
-                if H.unescape(m.group(2)) == it["id"]:
-                    own = int(m.group(1))
+            labels = numbers[it["id"]]
+            if len(labels) > 1:
+                continue
+            own = next(iter(labels), None)
             if own is None and it["n"] == 20:
                 t = html_to_text(it["html"]).lower()
                 if "у вани есть выигрышная стратегия" in t and "у пети есть выигрышная стратегия" not in t:
@@ -557,17 +566,29 @@ class Parser:
 
     def find_game_base(self, it, by_id):
         """Задание 19 той же группы: по ссылке в тексте или добавленное на сайт перед этим (в пределах 3 минут)."""
-        links = [H.unescape(x) for x in re.findall(r'href="(?:https?://[^"/]+)?/task/([^"/?#]+)"', it["html"])]
-        for lid in links:
-            other = by_id.get(lid)
-            if other and other["n"] == 19 and other["id"] != it["id"]:
-                return other, links
-        if not re.search(r"задани[еия]\s*19", html_to_text(it["html"]), re.I) or not it.get("date"):
+        refs = list(game_links(it["html"]))
+        links = [tid for _, tid in refs]
+        bases = {o["id"]: o for o in by_id.values() if o["n"] == 19}
+        targets = {tid for n, tid in refs if n == 19 or tid in bases}
+        # Иногда ссылка на №20/21 есть только в условии №19.
+        reverse = {tid: list(game_links(base["html"])) for tid, base in bases.items()}
+        targets.update(tid for tid, back in reverse.items() if any(lid == it["id"] for _, lid in back))
+        if targets:
+            if len(targets) != 1:
+                return None, links
+            tid = next(iter(targets))
+            for n, lid in refs + reverse.get(tid, []):
+                if n and (n == 19 and lid != tid or n == it["n"] and lid != it["id"]):
+                    return None, links
+                if n and lid in by_id and by_id[lid]["n"] != n:
+                    return None, links
+            return bases.get(tid), links
+        if links or not it.get("date") or not re.search(r"задани[еия]\s*19", html_to_text(it["html"]), re.I):
             return None, links
         t0 = datetime.fromisoformat(it["date"])
         best, best_dt = None, None
-        for other in by_id.values():
-            if other["n"] != 19 or not other.get("date"):
+        for other in bases.values():
+            if not other.get("date") or reverse[other["id"]]:
                 continue
             dt = (t0 - datetime.fromisoformat(other["date"])).total_seconds()
             if 0 <= dt <= 180 and (best_dt is None or dt < best_dt):
@@ -578,6 +599,8 @@ class Parser:
 
     def link_game_tasks(self, h, it, by_id):
         """№20 и №21 ссылаются на игру из №19 — подставляем её условие прямо в задание."""
+        if it["n"] not in (19, 20, 21):
+            return h
         base, links = (None, [])
         if it["n"] == 19:
             it["group"] = it["id"]
@@ -585,14 +608,11 @@ class Parser:
             base, links = self.find_game_base(it, by_id)
             if base:
                 it["group"] = base["id"]         # тренажёр покажет 19–21 одной страницей
-        # абзацы «Задание 19 https://openfipi…/task/…» больше не нужны
-        h2 = re.sub(r"<p[^>]*>\s*Задание\s*\d+\s*(?:&nbsp;|\s)*<a\s[^>]*href=\"[^\"]*/task/[^\"]+\"[^>]*>.*?</a>\s*</p>",
-                    "", h, flags=re.S | re.I)
         if it["n"] in (20, 21) and not base and links:
             return h                     # задание 19 не нашлось — оставляем ссылки как есть
+        h2 = clean_game_links(h)
         if base:
-            base_html = re.sub(r"<p[^>]*>\s*Задание\s*\d+\s*(?:&nbsp;|\s)*<a\s[^>]*href=\"[^\"]*/task/[^\"]+\"[^>]*>.*?</a>\s*</p>",
-                               "", base["html"], flags=re.S | re.I)
+            base_html = clean_game_links(base["html"])
             h2 = (f'<div class="linked-task"><p><b>Задание 19 (условие игры)</b></p>{base_html}</div>'
                   f'<hr class="subtask-sep">{h2}')
             self.stats["№20–21 с условием из №19"] += 1

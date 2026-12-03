@@ -75,6 +75,58 @@ class LearningAttemptBoundaryTest(unittest.TestCase):
         self.assertEqual(self.assignment('answer', aid, task=self.task, answer='12')[0], 200)
         return aid
 
+    def test_old_game_assignment_keeps_its_questions_and_code(self):
+        # Reuse a registered student code for a pre-upgrade card containing only №20.
+        tasks = server.APP.bank.tasks
+        legacy = dict(tasks['b:g'], id='b:5', group='b:g', parts=[tasks['b:g']['parts'][1]])
+        part = self.client.pupil_code(self.token, 'b:g20')
+        other = self.client.pupil_code(self.token, 'b:g19')
+        with mock.patch.dict(tasks, {'b:5': legacy}):
+            aid = self.work()
+            pupil = self.db.q('SELECT * FROM students WHERE id=?', (self.sid,), one=True)
+            self.assertTrue(server.strict_locked(self.db, pupil, 'b:g'))
+            self.assertNotIn('b:g', server.exam_pick(self.db, pupil))
+            self.assertEqual(self.assignment('start', aid)[1]['items'], 1)
+            edit = {'id': aid, 'class_id': self.cid, 'title': 'Игра', 'tasks': ['b:5']}
+            self.assertEqual(self.client.admin('POST', '/api/admin/assignment/save', edit)[0], 200)
+            # A fresh copy must use the current game, without duplicate cards.
+            status, new = self.client.admin('POST', '/api/admin/assignment/save',
+                dict(edit, id=0, kind='practice', tasks=['b:5', 'b:g20', 'b:g']))
+            self.assertEqual(status, 200)
+            saved = self.db.q('SELECT tasks FROM assignments WHERE id=?', (new['id'],), one=True)
+            self.assertEqual(json.loads(saved['tasks']), ['b:g'])
+            code = {'task': self.task, 'assignment': aid, 'code': 'print(4)'}
+            self.assertEqual(self.client.req('POST', '/api/solution', code, self.token)[0], 200)
+            self.assertEqual(self.assignment('answer', aid, task=other, answer='3')[0], 404)
+            self.assertEqual(self.assignment('answer', aid, task=part, answer='4')[1]['done'], [self.task])
+            result = self.assignment('finish', aid)[1]['result']
+            self.assertEqual((result['correct'], result['total'], result['grade']), (1, 1, 5))
+            item, = self.assignment('review', aid)[1]['items']
+            self.assertEqual((item['task'], item['top'], item['code']), (part, self.task, 'print(4)'))
+
+    def test_old_game_homework_and_exam_accept_only_issued_parts(self):
+        tasks = server.APP.bank.tasks
+        legacy = dict(tasks['b:g'], id='b:5', group='b:g', parts=[tasks['b:g']['parts'][1]])
+        part = self.client.pupil_code(self.token, 'b:g20')
+        other = self.client.pupil_code(self.token, 'b:g19')
+        with mock.patch.dict(tasks, {'b:5': legacy}):
+            aid = self.work()
+            self.db.x("UPDATE assignments SET strict=0,kind='home' WHERE id=?", (aid,))
+            def action(path, task, **data):
+                return self.client.req('POST', '/api/' + path, {'task': task, 'assignment': aid, **data}, self.token)
+            self.assertEqual(action('open', self.task)[0], 200)
+            self.assertEqual(action('check', other, answer='3')[0], 404)
+            self.assertEqual(action('check', part, answer='4')[0], 200)
+            work = self.db.q('SELECT * FROM assignments WHERE id=?', (aid,), one=True)
+            score = server.practice_score(self.db, work, self.sid, ['b:5'])
+            self.assertEqual((score['total'], score['ok']), (1, 1))
+
+            eid = self.client.req('POST', '/api/exam/start', {}, self.token)[1]['exam_id']
+            self.db.x('UPDATE exams SET tasks=? WHERE id=?', ('["b:5"]', eid))
+            data = {'exam_id': eid, 'answers': [{'task': part, 'answer': '4'}, {'task': other, 'answer': '3'}]}
+            item, = self.client.req('POST', '/api/exam/finish', data, self.token)[1]['results']
+            self.assertEqual((item['task'], item['points']), (part, 1))
+
     def attempt_count(self):
         return self.db.q('SELECT COUNT(*) n FROM attempts WHERE student_id=?', (self.sid,), one=True)['n']
 

@@ -591,6 +591,8 @@
   let student = null;                         // { sid, name, token }
   const TASKS = BANK.tasks;
   const byId = new Map(TASKS.map(t => [t.id, t]));
+  // Только для ранее выданных работ. В подборе новых заданий участвует полная игра.
+  (BANK.legacyGames || []).forEach(t => byId.set(t.id, t));
   // ------------------------------------------------------------ условия: загружаем только нужные задания
   const HTML_LAZY = !!BANK.lazyHtml;
   const htmlPending = new Map();
@@ -1383,7 +1385,8 @@
     const list = $('#cond');
     const tmp = document.createElement('div');
     tmp.innerHTML = safeHtml(t.html);
-    const r = findSections(tmp);
+    // В старой выдаче мог быть только №20. Сохраняем все условия, включая правила из №19.
+    const r = cur.parts.length === 3 ? findSections(tmp) : null;
     const parts = cur.parts.map((x, i) => ({ x, i, n: x.p.n }));
     const byQ = new Map();
     let preamble = [];

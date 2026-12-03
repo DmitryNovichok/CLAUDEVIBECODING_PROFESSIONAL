@@ -469,14 +469,18 @@ class TeacherWorkHandlers:
             return self.err(400, "Введите название подборки")
         svc.bank.ensure()
         tasks = []
+        existing = set(json.loads(old["tasks"] or "[]")) if aid else set()
         for i in data.get("tasks") or []:
             i = str(i)
-            i = (svc.bank.tasks.get(i) or {}).get("group") or i      # вопрос 19–21 — в подборку идёт вся игра
+            if i not in existing:    # Новые задания добавляем тройкой, уже выданные не расширяем.
+                i = (svc.bank.tasks.get(i) or {}).get("group") or i
             if i in svc.bank.tasks and i not in tasks:
                 tasks.append(i)
         if not tasks:
             return self.err(400, "В подборке нет ни одного задания")
         tasks = tasks[:100]
+        if any(svc.bank.tasks[i].get("group") in tasks for i in tasks):
+            return self.err(400, "В подборке уже есть часть этой игры. Чтобы добавить всю тройку №19–21, уберите старую карточку.")
         due = svc.to_float(data.get("due")) or None
         if due and not aid and due < now:
             return self.err(400, "Срок уже прошёл — выберите сегодняшнюю или более позднюю дату")
