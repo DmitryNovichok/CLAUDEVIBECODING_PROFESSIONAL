@@ -332,6 +332,14 @@ class TeacherStudentsHandlers:
                      (other["id"], sid))
                 db.x("DELETE FROM lab_activity WHERE student_id=?", (sid,))
                 buglab_merge.merge(db, sid, other["id"])
+                # Остальная история ученика тоже переходит к основной записи: опыт дуэлей и турниров, заморозки и
+                # восстановленные дни огонька, самостоятельные, МЦКО, курсы, достижения. Совпадающая запись
+                # (тот же день, та же попытка) остаётся у основной; повтор удаляем вместе с учётной записью.
+                for table in ("xp_adjust", "fire_cover", "asg_runs", "asg_events", "mcko_runs", "awards", "course_seen",
+                              "pyc_progress", "im_attempts", "im_trials", "learning_mistakes", "daily_starts", "daily_results",
+                              "support", "support_rewards"):
+                    db.x(f"UPDATE OR IGNORE {table} SET student_id=? WHERE student_id=?", (other["id"], sid))
+                    db.x(f"DELETE FROM {table} WHERE student_id=?", (sid,))
                 services.merge_student_economy(db, sid, other["id"])
                 db.x("DELETE FROM student_sessions WHERE student_id=?", (sid,))
                 db.x("DELETE FROM students WHERE id=?", (sid,))

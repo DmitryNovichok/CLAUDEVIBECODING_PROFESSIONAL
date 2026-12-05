@@ -5226,6 +5226,23 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.admin("POST", "/api/admin/class/delete", {"id": cid})[0], 200)
         self.assertEqual(server.game_summary(db, sid)["coins"], coins)
 
+    def test_merge_by_rename_keeps_duel_xp_and_fire_days(self):
+        db = server.APP.db
+        main = self.req("GET", "/api/me", token=self.login("Основной Олег"))[1]["sid"]
+        dup = self.req("GET", "/api/me", token=self.login("Дубликатов Олег"))[1]["sid"]
+        now = time.time()
+        db.x("INSERT INTO xp_adjust(student_id, ts, delta, reason) VALUES(?,?,300,'dwin:77')", (dup, now))
+        db.x("INSERT INTO fire_cover(student_id, day, kind) VALUES(?, '2026-11-01', 'freeze')", (dup,))
+        db.x("INSERT INTO fire_cover(student_id, day, kind) VALUES(?, '2026-11-02', 'restored')", (dup,))
+        db.x("INSERT INTO fire_cover(student_id, day, kind) VALUES(?, '2026-11-02', 'freeze')", (main,))
+        st, d = self.admin("POST", "/api/admin/student/rename", {"id": dup, "name": "Основной Олег"})
+        self.assertEqual((st, d.get("merged_into")), (200, main))
+        self.assertEqual(db.q("SELECT SUM(delta) s FROM xp_adjust WHERE student_id=?", (main,), one=True)["s"], 300)
+        self.assertEqual([r["day"] for r in db.q("SELECT day FROM fire_cover WHERE student_id=? ORDER BY day", (main,))],
+                         ["2026-11-01", "2026-11-02"])
+        for table in ("xp_adjust", "fire_cover"):
+            self.assertIsNone(db.q(f"SELECT 1 FROM {table} WHERE student_id=?", (dup,), one=True))
+
     def test_promo(self):
         # акция: монеты за задания ×1,5, за вариант ×2 — за заработанное во время акции; ученик видит акцию, учитель меняет
         P = self.seeded_promo                                                   # при первом запуске — сама, до конца 24 октября
@@ -5950,6 +5967,15 @@ class ServerTest(unittest.TestCase):
         report = next(w for w in self.admin("GET", "/api/admin/mcko/works")[1]["works"] if w["id"] == wid)
         self.assertEqual((report["started"], report["finished"], report["avg"]), (1, 1, 12))
         self.assertEqual(len(self.admin("GET", f"/api/admin/mcko/results?id={wid}")[1]["rows"]), 4)
+        # тот же вариант новой работой: планка — лучший результат по этому набору вопросов, разбор уже видели
+        again = self.admin("POST", "/api/admin/mcko/work", {"class_id": cid, "title": "Тот же вариант", "mode": "fixed",
+                                                            "variant": 1, "tries": 2})[1]["id"]
+        run = self.mcko_attempt(tok, again, 12)
+        self.assertEqual(self.req("POST", "/api/mcko/finish", {"run": run}, tok)[1]["reward_btc"], 0)
+        run = self.mcko_attempt(tok, again, 13)        # улучшение — только разница уровней (с множителем курса)
+        level = lambda c: server.scaled_work_btc(100 * c / 14, 14)
+        got = self.req("POST", "/api/mcko/finish", {"run": run}, tok)[1]["reward_btc"]
+        self.assertTrue(0 < got <= level(13) - level(12), got)
 
     def test_mcko_hidden_rewards_publication_and_old_timeout(self):
         from concurrent.futures import ThreadPoolExecutor

@@ -12448,11 +12448,14 @@ def add_mcko_to_journal(db, tid, cid, cols, cells):
 
 
 def mcko_reward(db, r, score, qids, finished):
-    """За пересдачу платим только за повышение лучшего уровня этой работы."""
+    """За пересдачу платим только за повышение лучшего уровня этой работы. Планка — и по другим работам с тем же
+    набором вопросов: иначе учитель выдаёт тот же вариант новой работой, и после разбора её оплачивают заново."""
     if finished < setting_since(db, "mcko_btc_since"):
         return None, 0
-    previous = db.q("""SELECT score, max, qids, reward_base FROM mcko_runs
-                       WHERE work_id=? AND student_id=? AND finished IS NOT NULL""", (r["work_id"], r["student_id"]))
+    same = sorted(map(str, qids))
+    previous = [old for old in db.q("""SELECT work_id, score, max, qids, reward_base FROM mcko_runs
+                                       WHERE student_id=? AND finished IS NOT NULL AND id<>?""", (r["student_id"], r["id"]))
+                if old["work_id"] == r["work_id"] or sorted(map(str, json.loads(old["qids"] or "[]"))) == same]
     best_fraction, best_base = Fraction(0), 0
     for old in previous:
         fraction = mcko_fraction(old)
