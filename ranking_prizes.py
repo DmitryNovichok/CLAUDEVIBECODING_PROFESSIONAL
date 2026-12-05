@@ -1,7 +1,7 @@
 """Settle calendar leaderboards and the previous week's leagues atomically."""
 from datetime import date, datetime, timedelta
 
-from ranking_rules import MSK, LEAGUE_PRIZES, PERIOD_PRIZES, period_bounds, period_key, rank_order
+from ranking_rules import MSK, LEAGUE_PRIZES, PERIOD_PRIZES, period_bounds, period_key, rank_order, scaled_prizes
 
 
 LEAGUE_UP = [10, 5, 3, 0]
@@ -75,10 +75,13 @@ def _settle_boundary(db, end, kinds, advance_leagues, pay, now, game_summary, sh
         members.sort(key=lambda m: rank_order(*m))
         period = period_key("week" if kind == "league" else kind, end - 1)
         if pay:
-            prizes = LEAGUE_PRIZES[lg] if kind == "league" else PERIOD_PRIZES[kind]
+            base = LEAGUE_PRIZES[lg] if kind == "league" else PERIOD_PRIZES[kind]
+            prizes = scaled_prizes(base, sum(1 for m in members if m[0] > 0))
             for place, (value, _, _, sid) in enumerate(members[:len(prizes)], 1):
                 if value <= 0:
                     break
+                if prizes[place - 1] <= 0:
+                    continue
                 label = f"в лиге «{leagues[lg][0]}» за неделю" if kind == "league" else f"в рейтинге {_PERIOD_NAMES[kind]}"
                 note = f"{place}-е место {label} · {period}"
                 _award(db, kind, period, tid, lg, place, sid, prizes[place - 1], note, now)

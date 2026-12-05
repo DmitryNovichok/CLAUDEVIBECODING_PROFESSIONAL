@@ -5,6 +5,7 @@ import http.client
 import json
 import time
 import unittest
+import unittest.mock
 
 import pupil_task_codes
 import server
@@ -39,6 +40,32 @@ class PupilTaskCodeTest(unittest.TestCase):
             return r.status, r.getheader('ETag'), data
         finally:
             conn.close()
+
+    def test_saving_settings_never_drops_task_records_it_cannot_see(self):
+        token = self.client.login('Настроев Олег')
+        sid = self.client.req('GET', '/api/me', token=token)[1]['sid']
+        gone = 'b:removed-from-bank'
+        saved = {'fav': ['b:5', gone], 'notes': {'b:5': 'было', gone: 'заметка к убранному'}, 'skip': {gone: 1700000000}}
+        self.db.x('UPDATE students SET prefs=? WHERE id=?', (json.dumps(saved), sid))
+        def stored():
+            return json.loads(self.db.q('SELECT prefs FROM students WHERE id=?', (sid,), one=True)['prefs'])
+
+        # The pupil edits what they can see. The task absent from the bank keeps its records.
+        code = self.client.pupil_code(token, 'b:5')
+        status, _ = self.client.req('POST', '/api/progress', {'prefs': {'fav': [code], 'notes': {code: 'новая'}, 'skip': {}}}, token)
+        self.assertEqual(status, 200)
+        self.assertEqual(stored(), {'fav': ['b:5', gone], 'notes': {'b:5': 'новая', gone: 'заметка к убранному'},
+                                    'skip': {gone: 1700000000}})
+        # A task the pupil can see is removed from favourites as asked.
+        self.assertEqual(self.client.req('POST', '/api/progress', {'prefs': {'fav': [], 'notes': {}, 'skip': {}}}, token)[0], 200)
+        self.assertEqual(stored()['fav'], [gone])
+
+        # Without a loaded bank nothing can be checked, so nothing is overwritten.
+        before = stored()
+        with unittest.mock.patch.object(self.bank, 'ensure', return_value=False):
+            status, body = self.client.req('POST', '/api/progress', {'prefs': {'fav': [], 'notes': {}, 'skip': {}}}, token)
+        self.assertEqual(status, 503, body)
+        self.assertEqual(stored(), before)
 
     def test_catalogue_and_saved_work_are_account_scoped(self):
         a = self.client.login('Кодов Антон')

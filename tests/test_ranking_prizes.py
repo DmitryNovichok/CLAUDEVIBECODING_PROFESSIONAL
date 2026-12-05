@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import ranking_rules
 import server
 
 
@@ -34,6 +35,8 @@ class RankingPrizesTest(unittest.TestCase):
         self.midnight = instant('2027-02-01')
         self.db.setting('ranking_prize_day', self.sunday)
         self.db.setting('league_week', self.week)
+        # Settlement mechanics below use full amounts; scaling by board size is covered by BoardSizePrizesTest.
+        self.enterContext(patch.object(ranking_rules, 'PRIZE_FULL_PARTICIPANTS', 1))
 
     def pupil(self, name, league=0, teacher=None, *, hidden=0, is_teacher=0):
         sid = self.db.x('''INSERT INTO students(name,name_key,token,created,teacher_id,no_rank,is_teacher)
@@ -287,3 +290,51 @@ class RankingPrizesTest(unittest.TestCase):
         self.earn(current, 25, self.midnight + 20000)
         server.ranking_settle(self.db, now=instant('2027-02-02'))
         self.assertEqual(self.payouts(), [(current, 1000)])
+
+
+class BoardSizePrizesTest(unittest.TestCase):
+    """A small group gets a share of the advertised prizes: participants with points / 30."""
+    pupil, earn = RankingPrizesTest.pupil, RankingPrizesTest.earn
+    awards, payouts = RankingPrizesTest.awards, RankingPrizesTest.payouts
+
+    def setUp(self):
+        RankingPrizesTest.setUp(self)
+        self.enterContext(patch.object(ranking_rules, 'PRIZE_FULL_PARTICIPANTS', 30))
+        self.db.setting('ranking_prize_day', '2027-02-02')  # Tuesday: only the daily board closes.
+        self.db.setting('league_week', '2027-02-01')
+
+    def test_scaled_amounts_round_down_and_cap_at_a_full_class(self):
+        base = (1000, 500, 250)
+        self.assertEqual(ranking_rules.scaled_prizes(base, 0), [0, 0, 0])
+        self.assertEqual(ranking_rules.scaled_prizes(base, 1), [33, 16, 8])
+        self.assertEqual(ranking_rules.scaled_prizes(base, 15), [500, 250, 125])
+        self.assertEqual(ranking_rules.scaled_prizes(base, 30), [1000, 500, 250])
+        self.assertEqual(ranking_rules.scaled_prizes(base, 200), [1000, 500, 250])
+
+    def test_small_board_is_paid_and_shown_in_proportion_to_pupils_with_points(self):
+        day = instant('2027-02-02')
+        pupils = [self.pupil(name) for name in ('Первый', 'Второй', 'Третий')]
+        idle = self.pupil('Без очков')  # Registered but without points: does not enlarge the board.
+        for sid, xp in zip(pupils, (300, 200, 100)):
+            self.earn(sid, xp, day + 3600)
+        viewer = self.db.q('SELECT * FROM students WHERE id=?', (pupils[0],), one=True)
+        endpoint = SimpleNamespace(student=lambda data: viewer, send_json=lambda body: body)
+        with patch.object(server.time, 'time', return_value=day + 7200), patch.object(server, '_LB_PEOPLE', {}):
+            board = server.Handler.api_route(endpoint, 'GET', '/api/leaderboard', {}, {})['boards']['day']
+        self.assertEqual((board['prizes'], board['prizes_full']), ([100, 50, 25], [1000, 500, 250]))
+        self.assertEqual((board['prize_people'], board['prize_full_people']), (3, 30))
+
+        server.ranking_settle(self.db, now=instant('2027-02-03'))
+        self.assertEqual(self.awards('day', '2027-02-02'),
+                         [(1, pupils[0], 100), (2, pupils[1], 50), (3, pupils[2], 25)])
+        self.assertNotIn(idle, [sid for sid, _ in self.payouts()])
+
+    def test_lone_pupil_of_a_separate_teacher_no_longer_takes_a_full_prize(self):
+        day = instant('2027-02-02')
+        own = self.db.x("INSERT INTO teachers(name,login,pw,invite,is_main,created) VALUES('Свой','own','x','own-invite',0,?)",
+                        (day - 86400,))
+        lone = self.pupil('Единственный', teacher=own)
+        self.earn(lone, 50, day + 3600)
+        server.ranking_settle(self.db, now=instant('2027-02-03'))
+        self.assertEqual(self.awards('day', '2027-02-02', tid=own), [(1, lone, 33)])
+

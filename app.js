@@ -6545,12 +6545,18 @@
       `<div><dt>${i + 1}-е место</dt><dd>${num(amount)} ₿</dd></div>`).join('');
     const me = board.me;
     const forecast = me?.value > 0 && prizes[me.place - 1] > 0
-      ? ` Если сохранишь ${me.place}-е место, получишь ${num(prizes[me.place - 1])} ₿.` : '';
+      ? ` Если сохранишь ${me.place}-е место, получишь ${num(prizes[me.place - 1])} ₿${board.prize_full_people && board.prize_people < board.prize_full_people ? ' (при нынешнем числе участников)' : ''}.` : '';
     const ends = board.ends ? new Date(board.ends * 1000).toLocaleString('ru-RU', {
       timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
     }) : '';
+    const full = board.prize_full_people, people = board.prize_people || 0;
+    const scale = full && board.prizes_full
+      ? (people >= full
+        ? ` В рейтинге ${num(people)} ${plural(people, 'участник', 'участника', 'участников')} с очками — награды полные.`
+        : ` Награды зависят от числа участников с очками: полные — от ${num(full)}, сейчас ${num(people)}. Чем больше участников, тем больше награды (за 1-е место до ${num(board.prizes_full[0])} ₿).`)
+      : '';
     return `<section class="lb-prizes"><h3>Награды по итогам ${period}</h3><dl>${labels}</dl>
-      <p>Для награды нужно набрать больше 0 очков.${forecast}
+      <p>Для награды нужно набрать больше 0 очков.${scale}${forecast}
         ${ends ? `Итоги ${esc(ends)} МСК.` : ''}</p></section>`;
   }
 

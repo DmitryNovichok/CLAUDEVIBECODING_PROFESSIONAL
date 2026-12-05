@@ -4886,7 +4886,10 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                      (fc, json.dumps(hist[-120:], separators=(",", ":")), s["id"]))
             prefs = data.get("prefs")
             if isinstance(prefs, dict):
-                APP.bank.ensure()
+                task_fields = ("fav", "notes", "skip")
+                # Без банка ссылки на задания не проверить: сохранение стёрло бы избранное, заметки и пропуски.
+                if not APP.bank.ensure() and any(f in prefs for f in task_fields):
+                    return self.err(503, "Задания сейчас недоступны. Настройки не сохранены — попробуйте позже.")
                 # An older tab can still autosave immediately after deployment.
                 # Reject its stale references before replacing any existing settings.
                 def task_keys(field):
@@ -4896,13 +4899,31 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                        for field in ("fav", "notes", "skip") for k in task_keys(field)):
                     return self.err(409, "Обновите страницу, чтобы сохранить настройки заданий.")
                 back = APP.bank.real
+                # Записи о заданиях, которых сейчас нет в банке, ученик не видит и не может изменить.
+                # Переносим их из сохранённых настроек, чтобы они вернулись вместе с заданием.
+                try:
+                    saved = json.loads(s["prefs"] or "{}")
+                except ValueError:
+                    saved = {}
+                saved = saved if isinstance(saved, dict) else {}
+                absent = lambda k: isinstance(k, str) and k not in APP.bank.tasks
                 if isinstance(prefs.get("fav"), list):
-                    prefs["fav"] = [tid for i in prefs["fav"][:2000] if (tid := back(i))]
+                    fav = list(dict.fromkeys(tid for i in prefs["fav"][:2000] if (tid := back(i))))
+                    if isinstance(saved.get("fav"), list):
+                        fav += [k for k in saved["fav"] if absent(k) and k not in fav]
+                    prefs["fav"] = fav[:2000]
                 if isinstance(prefs.get("notes"), dict):
-                    prefs["notes"] = {tid: v for k, v in prefs["notes"].items() if (tid := back(k))}
+                    notes = {tid: v for k, v in prefs["notes"].items() if (tid := back(k))}
+                    if isinstance(saved.get("notes"), dict):
+                        notes.update({k: v for k, v in saved["notes"].items() if absent(k) and k not in notes})
+                    prefs["notes"] = notes
                 if isinstance(prefs.get("skip"), dict):
-                    prefs["skip"] = {tid: v for k, v in list(prefs["skip"].items())[:2000]
-                                     if isinstance(v, (int, float)) and (tid := back(k))}
+                    skip = {tid: v for k, v in list(prefs["skip"].items())[:2000]
+                            if isinstance(v, (int, float)) and (tid := back(k))}
+                    if isinstance(saved.get("skip"), dict):
+                        skip.update({k: v for k, v in saved["skip"].items()
+                                     if absent(k) and k not in skip and isinstance(v, (int, float))})
+                    prefs["skip"] = dict(list(skip.items())[:2000])
                 raw = json.dumps(prefs, ensure_ascii=False, separators=(",", ":"))
                 if len(raw) > 300_000:
                     return self.err(413, "Слишком много заметок")
@@ -5178,6 +5199,13 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                     r.update(xp=rk["xp"], btc=rk["btc"], acc=rk["acc"], tasks=rk["tasks"], err=rk["err"])
                 return r
 
+            def prize_board(base, ranked, key):
+                # The same share as the settlement: participants with more than 0 points on this board.
+                active = sum(1 for p in ranked if value(p, key) > 0)
+                # On an empty board show what the first pupil to score would get.
+                return {"prizes": ranking_rules.scaled_prizes(base, max(active, 1)), "prizes_full": list(base),
+                        "prize_people": active, "prize_full_people": ranking_rules.PRIZE_FULL_PARTICIPANTS}
+
             pub = lambda p, key, place: dict(stat(p, key, place), sid=p["sid"], name=p["name"], me=p["me"], level=p["level"],
                                              badges=p["badges"], gifts=p.get("gifts", []))
             boards = {}
@@ -5186,7 +5214,8 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 mine = next((stat(p, key, i + 1) for i, p in enumerate(ranked) if p["me"]), None)
                 boards[key] = {"top": [pub(p, key, i + 1) for i, p in enumerate(ranked[:10])], "me": mine, "total": len(ranked)}
                 if key in periods:
-                    boards[key].update(metric="score", prizes=ranking_rules.PERIOD_PRIZES[key], ends=periods[key][1])
+                    boards[key].update(metric="score", ends=periods[key][1],
+                                       **prize_board(ranking_rules.PERIOD_PRIZES[key], ranked, key))
             # Лига: очки за календарную неделю по Москве.
             me = next((p for p in people if p["me"]), dict(my_row, league=0))
             lr = league_row(db, s["id"])
@@ -5204,13 +5233,13 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 "total": n, "up": LEAGUE_UP[me["league"]],
                 "down": LEAGUE_DOWN if me["league"] > 0 and n >= league_min_demote(me["league"]) else 0,
                 "ends": periods["week"][1], "result": result, "week": league_week,
-                "metric": "score", "prizes": ranking_rules.LEAGUE_PRIZES[me["league"]]}
+                "metric": "score", **prize_board(ranking_rules.LEAGUE_PRIZES[me["league"]], members, "wk")}
             # все лиги — посмотреть, кто в других и сколько опыта у лидеров (своя строка «me» — только в своей)
             others = []
             for i, (lname, licon) in enumerate(LEAGUES):
                 mem = sorted((p for p in people if p["league"] == i), key=order("wk"))
                 others.append({"idx": i, "name": lname, "icon": licon, "total": len(mem),
-                               "metric": "score", "prizes": ranking_rules.LEAGUE_PRIZES[i], "ends": periods["week"][1],
+                               "metric": "score", **prize_board(ranking_rules.LEAGUE_PRIZES[i], mem, "wk"), "ends": periods["week"][1],
                                "top": [pub(p, "wk", k + 1) for k, p in enumerate(mem[:LEAGUE_SHOW])],
                                "up": LEAGUE_UP[i],
                                "down": LEAGUE_DOWN if i > 0 and len(mem) >= league_min_demote(i) else 0})

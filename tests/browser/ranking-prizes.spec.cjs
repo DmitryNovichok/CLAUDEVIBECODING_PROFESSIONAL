@@ -18,8 +18,14 @@ const leagues = [
 test.beforeAll(async () => { fixture = await startFixture(); });
 test.afterAll(async () => { await fixture?.stop(); });
 
+// Amounts shown now: a share of the full prize by pupils with points, out of a class of 30.
+const scaled = (awards, people, full) => awards.map(n => Math.floor(n * Math.min(Math.max(people, 1), full) / full));
+
 async function checkPrizes(panel, heading, awards, board) {
-  expect(board.prizes).toEqual(awards);
+  expect(board.prizes_full).toEqual(awards);
+  expect(board.prize_full_people).toBe(30);
+  expect(board.prizes).toEqual(scaled(awards, board.prize_people, 30));
+  if (board.prize_people < 30) await expect(panel.locator('p')).toContainText('полные — от 30');
   expect(board.metric).toBe('score');
   await expect(panel).toContainText('0 очков');
   // A remote pupil sees the payout deadline in school time, regardless of device timezone.
@@ -29,7 +35,7 @@ async function checkPrizes(panel, heading, awards, board) {
   const amounts = panel.locator('dd');
   await expect(amounts).toHaveCount(3);
   const shown = (await amounts.allTextContents()).map(s => s.replace(/\s/g, ''));
-  expect(shown).toEqual(awards.map(n => n + '₿'));
+  expect(shown).toEqual(board.prizes.map(n => n + '₿'));
   // Every amount must be readable without horizontal scrolling at phone width.
   expect(await amounts.evaluateAll(nodes => nodes.every(el => {
     const rect = el.getBoundingClientRect();

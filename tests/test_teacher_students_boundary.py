@@ -105,14 +105,16 @@ class TeacherStudentsHTTPTest(TwoTeacherFixture):
         finally:
             self.db.x('DROP TRIGGER reject_exclusion')
         self.assertFalse(self.row(self.sid)['no_rank'])
+        # Two pupils with points: a proportional share of the 1000 and 500 ₿ prizes.
+        first, second = server.ranking_rules.scaled_prizes((1000, 500), 2)
         def podium():
             return [tuple(r) for r in self.db.q("""SELECT student_id,amount FROM ranking_prizes
                 WHERE kind='day' AND period=? AND teacher_id=? ORDER BY place""", (yesterday, self.tid))]
-        self.assertEqual(podium(), [(self.sid, 1000), (self.peer, 500)])
+        self.assertEqual(podium(), [(self.sid, first), (self.peer, second)])
         self.assertEqual(self.call('POST', 'student/norank', {'id': self.sid, 'on': True})[0], 200)
         self.assertTrue(self.row(self.sid)['no_rank'])
         server.ranking_settle(self.db)
-        self.assertEqual(podium(), [(self.sid, 1000), (self.peer, 500)])
+        self.assertEqual(podium(), [(self.sid, first), (self.peer, second)])
 
     def test_shared_school_ip_never_exposes_another_teachers_pupil(self):
         teacher_pupil = self.pupil('Аккаунтучителя', self.tid, self.cid)

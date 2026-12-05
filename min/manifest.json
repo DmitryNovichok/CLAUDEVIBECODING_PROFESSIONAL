@@ -21,12 +21,12 @@
       "source": "ad2e900f81b8049ab758c909ebbfef3aa6938a5303b365704dd13968fcc0ec3b"
     },
     "app.js": {
-      "min": "26c92f495a7e5a909d4005d14bbac08282732476de532c7363372f8eabf92346",
-      "source": "e01bf1281bafe8e25a19689b78700a1d2bb465bb46cc6d0e0153f6657f6e9050"
+      "min": "b5c2c8f1532f5e47d36d7add985fb5b1fbfd4e9f6aa23a96963282dd3fee51ee",
+      "source": "1f32c77d1ce06b207ccdfd38f127e1048cc68f3259c96b9a222ca49ad159eda5"
     },
     "changelog-loader.js": {
-      "min": "87e4b1c9c68c46460fa4c314e884d7548bedead2b286b9229169b641d8d349e9",
-      "source": "1e0429f9585c51e789ce50fea5b6446b45413f939b373e4b5a0b79fb357f70f2"
+      "min": "2270b8e20d54e40709cec2ca3a8c725f774345d848157baae3f827421c5091e9",
+      "source": "005ae71ec5b0f20d8d0bab8d2dd5ccfc067d5eeec516f20a05b71d59ce14d3df"
     },
     "help.css": {
       "min": "a089bb38cfe74322f9b42251f2af07bb01bc4d0211bc647b215d781872853bbe",

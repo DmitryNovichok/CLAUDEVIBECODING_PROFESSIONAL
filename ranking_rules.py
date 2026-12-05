@@ -5,6 +5,15 @@ from datetime import datetime, timedelta, timezone
 MSK = timezone(timedelta(hours=3), name="МСК")
 PERIOD_PRIZES = {"day": (1000, 500, 250), "week": (5000, 2500, 1000), "month": (30000, 20000, 10000)}
 LEAGUE_PRIZES = ((3000, 1500, 750), (5000, 2500, 1250), (10000, 5000, 2500), (15000, 7500, 3750))
+# The advertised amounts are paid in full only on a board of a class-sized group.
+# Smaller boards get a proportional share, so a tiny group cannot take full prizes for a single solve.
+PRIZE_FULL_PARTICIPANTS = 30
+
+
+def scaled_prizes(prizes, participants):
+    """Prize amounts for a board with this many participants (pupils with more than 0 points)."""
+    share = min(max(int(participants), 0), PRIZE_FULL_PARTICIPANTS)
+    return [amount * share // PRIZE_FULL_PARTICIPANTS for amount in prizes]
 
 
 def period_bounds(kind, ts):
