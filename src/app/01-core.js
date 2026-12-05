@@ -133,22 +133,34 @@
   }
 
   /** Условие задания приходит из чужих банков: убираем всё, что может выполнить код. */
-  const BAD_TAGS = 'script,iframe,object,embed,frame,frameset,link,meta,base,form';
-  function safeHtml(html) {
+  // SVG-анимации (animate, set…) умеют подменить href на javascript: уже после очистки — их убираем целиком.
+  const BAD_TAGS = 'script,iframe,object,embed,frame,frameset,link,meta,base,form,template,animate,set,animatemotion,animatetransform,discard';
+  function cleanHtmlOnce(html) {
     const tpl = document.createElement('template');
-    tpl.innerHTML = String(html || '');
+    tpl.innerHTML = html;
     tpl.content.querySelectorAll(BAD_TAGS).forEach(n => n.remove());
     tpl.content.querySelectorAll('*').forEach(el => {
       for (const a of Array.from(el.attributes)) {
         const name = a.name.toLowerCase();
         if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') { el.removeAttribute(a.name); continue; }
-        if (['href', 'src', 'xlink:href', 'action', 'poster', 'background'].includes(name)
+        if (['href', 'src', 'xlink:href', 'action', 'poster', 'background', 'formaction'].includes(name)
             && /^\s*(javascript|vbscript|data:text\/html)/i.test(a.value.replace(/[\u0000-\u001f\s]+/g, ''))) {
           el.removeAttribute(a.name);
         }
       }
     });
     return tpl.innerHTML;
+  }
+  function safeHtml(html) {
+    // Разметка может «мутировать» при повторном разборе (mXSS: math/svg + style/table): очищаем, пока результат
+    // не перестанет меняться. Не устоялась за несколько проходов — показываем как текст.
+    let s = String(html || '');
+    for (let i = 0; i < 4; i++) {
+      const out = cleanHtmlOnce(s);
+      if (out === s) return out;
+      s = out;
+    }
+    return esc(s);
   }
 
   // ------------------------------------------------------------ хранилище
