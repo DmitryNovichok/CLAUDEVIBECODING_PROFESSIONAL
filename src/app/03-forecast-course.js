@@ -100,7 +100,9 @@
   }
 
   const bandOf = s => (s < EGE.minScore ? 'weak' : s < 60 ? 'mid' : s < 80 ? 'accent' : 'good');
-  const dayKey = ts => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  // День считаем по Москве (UTC+3, без перехода на летнее время), как сервер: план дня, огонёк и лимиты наград
+  // у ученика из другого часового пояса не расходятся с тем, что засчитано.
+  const dayKey = ts => new Date(Number(ts) + 3 * 3600e3).toISOString().slice(0, 10);
   const dayTs = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d).getTime(); };
   const dayLabel = k => k.split('-').reverse().slice(0, 2).join('.');
 

@@ -89,6 +89,11 @@ import ranking_prizes
 from private_config import read_private, private_rewards, require_private
 import hints as hints_mod
 PRIVATE_CONFIG = read_private()
+# Сутки сайта — московские: огонёк, «сегодня», лимиты наград и рейтинги считаются в полночь по Москве,
+# в каком бы часовом поясе ни стоял сервер (time.localtime / datetime.now во всём коде — московское время).
+os.environ["TZ"] = os.environ.get("EGE_TZ") or "Europe/Moscow"
+if hasattr(time, "tzset"):
+    time.tzset()
 from storage import Transactional, STATE_LOCK
 from economy import atomic, financial_path, atomic_response
 import signal
