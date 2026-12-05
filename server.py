@@ -19,6 +19,7 @@
 """
 import argparse
 import bisect
+import contextlib
 import base64
 import csv
 import gzip
@@ -2401,6 +2402,8 @@ class DB(Transactional):
             # бонус ₿ за решённое задание и за самостоятельную — тоже с первого запуска версии (за прошлое разом не начисляем)
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('task_btc_since', ?)", (str(time.time()),))
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('task_reward_limits_since', ?)", (str(time.time()),))
+            # самостоятельная платит только за задания, которые ученик до неё не решал и ответ не видел (с этой версии)
+            c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('work_new_tasks_since', ?)", (str(time.time()),))
             # минимальное время на №24–27 — с первого запуска версии: раньше решённое не пересчитываем
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('hard_min_since', ?)", (str(time.time()),))
             # бонус огонька к опыту и ₿ — за решённое после этой версии (прошлый опыт и лиги не пересчитываем)
@@ -4016,7 +4019,7 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
         return TeacherWorkServices(
             db=APP.db, bank=APP.bank, clusters=clusters,
             kinds=ASG_KINDS, grades=ASG_GRADES,
-            asg_archive_html=asg_archive_html,
+            asg_archive_html=asg_archive_html, keep_work_coins=keep_work_coins,
             pdf_site_origin=recovery_origin(SITE_URL) or "https://egeshka.online",
             asg_cell=asg_cell,
             add_mcko_to_journal=add_mcko_to_journal,
@@ -10422,7 +10425,14 @@ def _game_summary(db, sid, brief=False, windows=None):
         if (e["finished"] - e["started"]) < 3600 and (e["test_score"] or 0) >= 60:
             got.setdefault("speedrun", e["finished"])
     # самостоятельные от учителя — бонус как за вариант (по результату сдачи), вместо бонуса за каждое задание
-    for w in db.q("""SELECT r.finished, r.result FROM asg_runs r JOIN assignments a ON a.id = r.asg_id
+    # Задание, которое ученик решил или ответ на которое видел до начала работы (в том числе в прошлой самостоятельной
+    # с той же подборкой), монет работы не приносит: иначе одну подборку сдают снова и снова по ответам из разбора.
+    work_new_since = setting_since(db, "work_new_tasks_since")
+    known_at = {}
+    for r in rows:
+        if ((r["score"] or 0) > 0 or r["revealed"]) and r["task_id"] not in known_at:
+            known_at[r["task_id"]] = r["ts"]
+    for w in db.q("""SELECT r.started, r.finished, r.result FROM asg_runs r JOIN assignments a ON a.id = r.asg_id
                      WHERE r.student_id=? AND r.finished>=? AND a.kind='self'""", (sid, task_since)):
         if cheat and cheat[0] <= w["finished"] < cheat[1]:
             continue
@@ -10430,7 +10440,9 @@ def _game_summary(db, sid, brief=False, windows=None):
             res = json.loads(w["result"] or "{}")
         except ValueError:
             continue
-        wb = work_btc([((APP.bank.tasks.get(k) or {}).get("n") or 0, c or 0) for k, c in res.items()
+        start = w["started"] or w["finished"]
+        fresh = lambda k: w["finished"] < work_new_since or known_at.get(k, math.inf) >= start
+        wb = work_btc([((APP.bank.tasks.get(k) or {}).get("n") or 0, (c or 0) if fresh(k) else 0) for k, c in res.items()
                        if (APP.bank.tasks.get(k) or {}).get("n")]) * earn_at(db, w["finished"]) * promo_mult(db, w["finished"], "task")
         exam_coins += wb
         earn(wb, w["finished"])
@@ -12758,11 +12770,28 @@ def teacher_steps(db, tid):
     return {"class": cls > 0, "students": stu, "asg": asg > 0}
 
 
+@contextlib.contextmanager
+def keep_work_coins(db, where, args=()):
+    """Удаление работ (where — условие на assignments a) не отнимает у учеников монет, уже заработанных за сданные
+    самостоятельные: бонус считается по существующим работам, поэтому до удаления запоминаем балансы и после
+    возвращаем разницу записью журнала (coins, reason='work')."""
+    sids = [r["student_id"] for r in db.q(f"""SELECT DISTINCT r.student_id FROM asg_runs r JOIN assignments a ON a.id=r.asg_id
+                                              WHERE a.kind='self' AND r.finished IS NOT NULL AND ({where})""", args)]
+    before = {sid: game_summary(db, sid)["exam_coins"] for sid in sids}
+    yield
+    for sid, had in before.items():
+        lost = had - game_summary(db, sid)["exam_coins"]
+        if lost > 0:
+            db.x("INSERT INTO coins(student_id, ts, delta, reason, note, seen) VALUES(?,?,?, 'work', ?, 1)",
+                 (sid, time.time(), lost, "за самостоятельные удалённой работы"))
+
+
 def drop_class(db, cid):
-    for a in db.q("SELECT id FROM assignments WHERE class_id=?", (cid,)):
-        db.x("DELETE FROM asg_runs WHERE asg_id=?", (a["id"],))
-        db.x("DELETE FROM asg_events WHERE asg_id=?", (a["id"],))
-    db.x("DELETE FROM assignments WHERE class_id=?", (cid,))
+    with keep_work_coins(db, "a.class_id=?", (cid,)):
+        for a in db.q("SELECT id FROM assignments WHERE class_id=?", (cid,)):
+            db.x("DELETE FROM asg_runs WHERE asg_id=?", (a["id"],))
+            db.x("DELETE FROM asg_events WHERE asg_id=?", (a["id"],))
+        db.x("DELETE FROM assignments WHERE class_id=?", (cid,))
     db.x("UPDATE students SET class_id=NULL WHERE class_id=?", (cid,))
     db.x("DELETE FROM classes WHERE id=?", (cid,))
 

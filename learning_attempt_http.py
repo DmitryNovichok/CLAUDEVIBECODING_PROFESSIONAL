@@ -309,7 +309,11 @@ class LearningAttemptHTTPHandlers:
                 old = answers[tid]
                 answers[tid] = {"a": ans, "c": cells, "ts": now, "ms": old.get("ms"), "ch": 1, "prev": old.get("a")}
             else:
-                answers[tid] = {"a": ans, "c": cells, "ts": now, "ms": svc.to_int(data.get("spent_ms")) or None}
+                # Время решения не может быть больше, чем прошло с начала работы по часам сервера:
+                # иначе браузер обходит штраф «слишком быстро» (без времени ответ тоже считается по серверу).
+                elapsed = max(0, int((now - (run["started"] or now)) * 1000))
+                spent = svc.to_int(data.get("spent_ms"))
+                answers[tid] = {"a": ans, "c": cells, "ts": now, "ms": min(spent, elapsed) if spent and spent > 0 else elapsed}
             db.x("UPDATE asg_runs SET answers=?, last=? WHERE asg_id=? AND student_id=?",
                  (json.dumps(answers, ensure_ascii=False), now, aid, s["id"]))
             svc.live_teacher(s)                      # «● Онлайн» у учителя: сдано на одно задание больше

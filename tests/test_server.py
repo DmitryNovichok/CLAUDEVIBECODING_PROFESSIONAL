@@ -5190,6 +5190,42 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(d["task_coins"], g["task_coins"])
         self.assertNotIn("task_btc", json.dumps(d))                    # таблицу бонусов ученику не отдаём
 
+    def test_self_work_pays_once_per_task_and_survives_deletion(self):
+        # одна и та же подборка, сданная повторно по ответам из разбора, монет не приносит;
+        # удаление работы или класса не отнимает уже заработанное
+        db = server.APP.db
+        tok = self.login("Повторов Павел")
+        sid = self.req("GET", "/api/me", token=tok)[1]["sid"]
+        now = time.time()
+        for key in ("task_btc_since", "work_new_tasks_since"):
+            self.addCleanup(db.setting, key, db.setting(key))
+            db.setting(key, str(now - 7200))
+        server._SINCE.clear()
+        self.addCleanup(server._SINCE.clear)
+        cid = db.x("INSERT INTO classes(name, teacher_id) VALUES('Повторный', ?)", (server.main_teacher()["id"],))
+        db.x("UPDATE students SET class_id=? WHERE id=?", (cid, sid))
+        tasks = {"b:5": 1, "b:6": 1}
+        runs = []
+        for k, start in enumerate((now - 3600, now - 1800)):
+            aid = db.x("INSERT INTO assignments(class_id, title, tasks, created, kind, strict) VALUES(?, 'Сам', ?, ?, 'self', 1)",
+                       (cid, json.dumps(list(tasks)), start))
+            for tid in tasks:
+                db.x("""INSERT INTO attempts(student_id, ts, task_id, n, score, spent_ms, reason) VALUES(?,?,?,?,1,?, 'work')""",
+                     (sid, start + 60, tid, 5, 30 * 60000))
+            db.x("INSERT INTO asg_runs(asg_id, student_id, started, finished, result) VALUES(?,?,?,?,?)",
+                 (aid, sid, start, start + 120, json.dumps(tasks)))
+            runs.append(aid)
+        once = server.work_btc([(5, 1), (5, 1)])
+        self.assertGreater(once, 0)
+        self.assertEqual(server.game_summary(db, sid)["exam_coins"], once)       # вторая сдача — 0 ₿
+        coins = server.game_summary(db, sid)["coins"]
+        self.assertEqual(self.admin("POST", "/api/admin/assignment/delete", {"id": runs[0]})[0], 200)
+        g = server.game_summary(db, sid)
+        self.assertEqual((g["coins"], g["exam_coins"]), (coins, 0))
+        self.assertEqual(db.q("SELECT delta FROM coins WHERE student_id=? AND reason='work'", (sid,), one=True)["delta"], once)
+        self.assertEqual(self.admin("POST", "/api/admin/class/delete", {"id": cid})[0], 200)
+        self.assertEqual(server.game_summary(db, sid)["coins"], coins)
+
     def test_promo(self):
         # акция: монеты за задания ×1,5, за вариант ×2 — за заработанное во время акции; ученик видит акцию, учитель меняет
         P = self.seeded_promo                                                   # при первом запуске — сама, до конца 24 октября

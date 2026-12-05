@@ -62,6 +62,7 @@ class TeacherWorkServices:
     kinds: Mapping[str, str]
     grades: Mapping
     asg_archive_html: Callable
+    keep_work_coins: Callable
     pdf_site_origin: str
     asg_cell: Callable
     add_mcko_to_journal: Callable
@@ -153,7 +154,8 @@ class TeacherWorkHandlers:
             return self.err(404, "класс не найден")
         members = [r["id"] for r in db.q("SELECT id FROM students WHERE class_id=?", (cid,))]
         db.x("UPDATE students SET class_id=NULL WHERE class_id=?", (cid,))      # ученики возвращаются в «нераспределённые»
-        db.x("DELETE FROM assignments WHERE class_id=?", (cid,))
+        with svc.keep_work_coins(db, "a.class_id=?", (cid,)):
+            db.x("DELETE FROM assignments WHERE class_id=?", (cid,))
         db.x("DELETE FROM classes WHERE id=?", (cid,))
         svc.live_class(db, cid, members)
         return self.send_json({"ok": True})
@@ -417,9 +419,11 @@ class TeacherWorkHandlers:
             return self.err(404, "класс не найден")
         batch = str(data.get("batch") or "")
         if batch.startswith("one:"):
-            db.x("DELETE FROM assignments WHERE id=? AND class_id=? AND student_id IS NOT NULL", (svc.to_int(batch[4:]), cid))
+            where, args = "id=? AND class_id=? AND student_id IS NOT NULL", (svc.to_int(batch[4:]), cid)
         else:
-            db.x("DELETE FROM assignments WHERE batch=? AND class_id=? AND student_id IS NOT NULL", (batch, cid))
+            where, args = "batch=? AND class_id=? AND student_id IS NOT NULL", (batch, cid)
+        with svc.keep_work_coins(db, f"a.id IN (SELECT id FROM assignments WHERE {where})", args):
+            db.x(f"DELETE FROM assignments WHERE {where}", args)
         return self.send_json({"ok": True})
 
     def teacher_lab13_assign(self, method, path, qs, data):
@@ -537,8 +541,9 @@ class TeacherWorkHandlers:
         a = db.q("SELECT class_id FROM assignments WHERE id=?", (svc.to_int(data.get("id")),), one=True)
         if not a or not self.sees_class(a["class_id"]):
             return self.err(404, "подборка не найдена")
-        db.x("DELETE FROM assignments WHERE id=?", (svc.to_int(data.get("id")),))
-        db.x("DELETE FROM asg_runs WHERE asg_id=?", (svc.to_int(data.get("id")),))
+        with svc.keep_work_coins(db, "a.id=?", (svc.to_int(data.get("id")),)):
+            db.x("DELETE FROM assignments WHERE id=?", (svc.to_int(data.get("id")),))
+            db.x("DELETE FROM asg_runs WHERE asg_id=?", (svc.to_int(data.get("id")),))
         svc.live_class(db, a["class_id"])
         return self.send_json({"ok": True})
 
