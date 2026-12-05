@@ -229,6 +229,19 @@ class LearningAttemptBoundaryTest(unittest.TestCase):
         self.assertEqual(self.game(), before)
         self.assertEqual(self.attempt_count(), 1)
 
+    def test_exam_auto_finish_just_after_limit_keeps_the_last_answer(self):
+        # Автосдача по таймеру дошла на несколько секунд позже лимита: последняя правка не теряется.
+        eid = self.client.req('POST', '/api/exam/start', {}, self.token)[1]['exam_id']
+        self.client.req('POST', '/api/exam/save', {'exam_id': eid, 'rev': 1,
+                        'answers': [{'task': self.task, 'answer': '13'}]}, self.token)
+        self.db.x('UPDATE exams SET started=? WHERE id=?', (time.time() - server.EXAM_LIMIT_SEC - 5, eid))
+        status, finished = self.client.req('POST', '/api/exam/finish',
+                                           {'exam_id': eid, 'answers': [{'task': self.task, 'answer': '12'}]}, self.token)
+        self.assertEqual(status, 200, finished)
+        self.assertFalse(finished.get('expired'))
+        result = next(item for item in finished['results'] if item['task'] == self.task)
+        self.assertEqual(result['mine'], '12')
+
     def test_exam_owner_revision_order_and_expiry_use_last_confirmed_answers(self):
         status, started = self.client.req('POST', '/api/exam/start', {}, self.token)
         self.assertEqual(status, 200, started)
@@ -241,7 +254,7 @@ class LearningAttemptBoundaryTest(unittest.TestCase):
             status, saved = self.client.req('POST', '/api/exam/save',
                 {'exam_id': eid, 'rev': rev, 'answers': [{'task': self.task, 'answer': value}]}, self.token)
             self.assertEqual((status, saved['rev']), (200, 2))
-        self.db.x('UPDATE exams SET started=? WHERE id=?', (time.time() - server.EXAM_LIMIT_SEC - 5, eid))
+        self.db.x('UPDATE exams SET started=? WHERE id=?', (time.time() - server.EXAM_LIMIT_SEC - learning_attempt_http.EXAM_FINISH_GRACE - 5, eid))
         late = {'exam_id': eid, 'answers': [{'task': self.task, 'answer': '13'}]}
         status, finished = self.client.req('POST', '/api/exam/finish', late, self.token)
         self.assertEqual(status, 200, finished)

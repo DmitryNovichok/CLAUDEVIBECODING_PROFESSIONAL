@@ -61,6 +61,8 @@ class LearningAttemptServices:
     trap_k: Callable
 
 
+EXAM_FINISH_GRACE = 20   # с: запас на доставку автосдачи варианта по таймеру
+
 class LearningAttemptHTTPHandlers:
     def learning_attempt_services(self):
         raise NotImplementedError
@@ -343,7 +345,9 @@ class LearningAttemptHTTPHandlers:
         elapsed = max(0, now - e["started"])
         # Exams already running during the upgrade keep their old submission protocol once.
         spent = min(elapsed, svc.exam_limit_sec) if e["save_protocol"] else elapsed
-        expired = bool(e["save_protocol"]) and elapsed > svc.exam_limit_sec
+        # Автосдача по таймеру приходит на сервер чуть позже лимита (сеть, отменённое автосохранение последней правки):
+        # в пределах EXAM_FINISH_GRACE принимаем присланные ответы, время всё равно не больше лимита.
+        expired = bool(e["save_protocol"]) and elapsed > svc.exam_limit_sec + EXAM_FINISH_GRACE
         show = spent >= svc.exam_min_sec_for_answers
         items = json.loads(e["saved_answers"] or "[]") if expired else svc.exam_input(data)
         issued = svc.asg_items(json.loads(e["tasks"])) if e["tasks"] else None
