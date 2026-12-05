@@ -60,12 +60,17 @@ def _settle_boundary(db, end, kinds, advance_leagues, pay, now, game_summary, sh
                      WHERE COALESCE(s.is_teacher,0)=0 AND COALESCE(s.no_rank,0)=0 AND COALESCE(s.created,0)<?""",
                   (end,))
     boards = {}
+    # Prizes and the board size count only pupils who solved at least one task in the period:
+    # points from duels alone (or empty accounts) neither win prizes nor enlarge the board.
+    solvers = set()
     for p in pupils:
         sid, tid, name = p["id"], p["teacher_id"] or main, short_name(p["name"])
         summary = game_summary(db, sid, brief=True, windows=windows)
         for kind in periods:
             key = "prize_" + kind
             score, xp = summary["rank"][key]["score"], max(0, summary["win"][key])
+            if summary["rank"][key]["tasks"] > 0:
+                solvers.add((kind, sid))
             if pay and score > 0:
                 boards.setdefault((kind, tid, -1), []).append((score, xp, name, sid))
             if kind == "week" and advance_leagues:
@@ -76,10 +81,10 @@ def _settle_boundary(db, end, kinds, advance_leagues, pay, now, game_summary, sh
         period = period_key("week" if kind == "league" else kind, end - 1)
         if pay:
             base = LEAGUE_PRIZES[lg] if kind == "league" else PERIOD_PRIZES[kind]
-            prizes = scaled_prizes(base, sum(1 for m in members if m[0] > 0))
-            for place, (value, _, _, sid) in enumerate(members[:len(prizes)], 1):
-                if value <= 0:
-                    break
+            board_kind = "week" if kind == "league" else kind
+            paid = [m for m in members if m[0] > 0 and (board_kind, m[3]) in solvers]
+            prizes = scaled_prizes(base, len(paid))
+            for place, (value, _, _, sid) in enumerate(paid[:len(prizes)], 1):
                 if prizes[place - 1] <= 0:
                     continue
                 label = f"в лиге «{leagues[lg][0]}» за неделю" if kind == "league" else f"в рейтинге {_PERIOD_NAMES[kind]}"

@@ -95,6 +95,9 @@ class TeacherStudentsHTTPTest(TwoTeacherFixture):
             self.db.x('UPDATE students SET created=? WHERE id=?', (midnight - 300, sid))
             self.db.x("""INSERT INTO xp_adjust(student_id,ts,delta,reason)
                          VALUES(?,?,?,'dwin:test')""", (sid, midnight - 60, xp))
+            # Prizes need a task solved in the period.
+            self.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,score,spent_ms,answers)
+                         VALUES(?,?,?,5,1,120000,'["1"]')""", (sid, midnight - 60, f'synthetic:{sid}'))
 
         # The first request after midnight tries to exclude the leader, but the change itself rolls back.
         self.db.x(f"""CREATE TRIGGER reject_exclusion BEFORE UPDATE OF no_rank ON students

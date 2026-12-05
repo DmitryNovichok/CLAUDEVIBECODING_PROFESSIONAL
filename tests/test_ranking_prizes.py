@@ -45,9 +45,19 @@ class RankingPrizesTest(unittest.TestCase):
         self.db.x('INSERT INTO leagues(student_id,league,week) VALUES(?,?,?)', (sid, league, self.week))
         return sid
 
-    def earn(self, sid, xp, when):
+    def earn(self, sid, xp, when, solved=True):
         # Duel XP is part of the rating, with a separate coin award. It does not mine wallet coins.
         self.db.x("INSERT INTO xp_adjust(student_id,ts,delta,reason) VALUES(?,?,?,'dwin:synthetic')", (sid, when, xp))
+        if solved:
+            # Prizes need a task solved in the period. A correct answer after «Показать ответ» adds no XP or coins,
+            # so the settlement amounts below stay determined by the synthetic XP alone.
+            self.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,score,spent_ms,answers,revealed)
+                         VALUES(?,?,?,5,1,120000,'["1"]',1)""", (sid, when, f'synthetic:solved:{sid}:{when}'))
+
+    def prize_coins(self, sid):
+        # Wallet without coins mined from task XP: the synthetic solved task of earn() mines a little.
+        g = server.game_summary(self.db, sid, brief=True)
+        return g['coins'] - g['mined']
 
     def awards(self, kind, period, tid=None, league=-1):
         rows = self.db.q('''SELECT place,student_id,amount FROM ranking_prizes
@@ -91,9 +101,9 @@ class RankingPrizesTest(unittest.TestCase):
             self.assertEqual(self.awards(kind, period), list(zip((1, 2, 3), groups[3], amounts)))
             self.assertEqual(self.awards(kind, period, second_teacher), [(1, other, amounts[0])])
         self.assertEqual(self.awards('league', self.week, second_teacher, 1), [(1, other, 5000)])
-        self.assertEqual(server.game_summary(self.db, groups[3][0], brief=True)['coins'], 51000)
-        self.assertEqual(server.game_summary(self.db, groups[0][2], brief=True)['coins'], 750)
-        self.assertEqual(server.game_summary(self.db, tomorrow, brief=True)['coins'], 0)
+        self.assertEqual(self.prize_coins(groups[3][0]), 51000)
+        self.assertEqual(self.prize_coins(groups[0][2]), 750)
+        self.assertEqual(self.prize_coins(tomorrow), 0)
         self.assertEqual(server.bank_balance(self.db), bank)
         self.assertEqual(len(self.payouts()), 25)
         self.assertEqual(self.db.q('SELECT league FROM leagues WHERE student_id=?', (groups[0][0],), one=True)['league'], 1)
@@ -152,7 +162,7 @@ class RankingPrizesTest(unittest.TestCase):
         last_name = self.pupil('Яковлев Пётр')
         first_name = self.pupil('Алексеев Пётр')
         for sid, xp in ((xp_leader, 400), (last_name, 100), (first_name, 100)):
-            self.earn(sid, xp, self.midnight - 200)
+            self.earn(sid, xp, self.midnight - 200, solved=sid != xp_leader)
         self.db.x("""INSERT INTO attempts(student_id,ts,task_id,n,score,spent_ms,answers)
                      VALUES(?,?,'synthetic:miss',5,0,120000,'["0", "1"]')""", (xp_leader, self.midnight - 60))
         viewer = self.db.q('SELECT * FROM students WHERE id=?', (xp_leader,), one=True)
@@ -173,9 +183,9 @@ class RankingPrizesTest(unittest.TestCase):
                 self.assertEqual([r['sid'] for r in placed], [first_name, last_name])  # same score, sorted by name
                 expected = [(r['place'], r['sid'], board['prizes'][r['place'] - 1]) for r in placed]
                 self.assertEqual(self.awards(kind, period, league=0 if kind == 'league' else -1), expected)
-        self.assertEqual(server.game_summary(self.db, first_name, brief=True)['coins'], 39000)
-        self.assertEqual(server.game_summary(self.db, last_name, brief=True)['coins'], 24500)
-        self.assertEqual(server.game_summary(self.db, xp_leader, brief=True)['coins'], 0)
+        self.assertEqual(self.prize_coins(first_name), 39000)
+        self.assertEqual(self.prize_coins(last_name), 24500)
+        self.assertEqual(self.prize_coins(xp_leader), 0)
 
     def test_concurrent_catchup_retries_after_a_rolled_back_credit(self):
         self.db.setting('ranking_prize_day', '2027-02-02')  # Tuesday through Friday during downtime.
@@ -222,7 +232,7 @@ class RankingPrizesTest(unittest.TestCase):
             server.merge_student_economy(self.db, first, second)
             server.delete_student(self.db, first)
         self.assertEqual(self.payouts(), [(second, 1000), (second, 500), (third, 250)])
-        self.assertEqual(server.game_summary(self.db, second, brief=True)['coins'], 1500)
+        self.assertEqual(self.prize_coins(second), 1500)
         self.assertEqual(self.awards('day', tuesday), [(1, second, 1000), (2, second, 500), (3, third, 250)])
 
         server.delete_student(self.db, second)
@@ -230,8 +240,8 @@ class RankingPrizesTest(unittest.TestCase):
         self.db.setting('ranking_prize_day', tuesday)
         server.ranking_settle(self.db, now=closes)
         self.assertEqual(self.awards('day', tuesday), [(1, None, 1000), (2, None, 500), (3, third, 250)])
-        self.assertEqual(server.game_summary(self.db, third, brief=True)['coins'], 250)
-        self.assertEqual(server.game_summary(self.db, fourth, brief=True)['coins'], 0)
+        self.assertEqual(self.prize_coins(third), 250)
+        self.assertEqual(self.prize_coins(fourth), 0)
 
     def test_several_missed_weeks_pay_the_league_before_each_promotion(self):
         sid = self.pupil('Победитель')
@@ -295,7 +305,7 @@ class RankingPrizesTest(unittest.TestCase):
 class BoardSizePrizesTest(unittest.TestCase):
     """A small group gets a share of the advertised prizes: participants with points / 30."""
     pupil, earn = RankingPrizesTest.pupil, RankingPrizesTest.earn
-    awards, payouts = RankingPrizesTest.awards, RankingPrizesTest.payouts
+    awards, payouts, prize_coins = RankingPrizesTest.awards, RankingPrizesTest.payouts, RankingPrizesTest.prize_coins
 
     def setUp(self):
         RankingPrizesTest.setUp(self)
@@ -328,6 +338,17 @@ class BoardSizePrizesTest(unittest.TestCase):
         self.assertEqual(self.awards('day', '2027-02-02'),
                          [(1, pupils[0], 100), (2, pupils[1], 50), (3, pupils[2], 25)])
         self.assertNotIn(idle, [sid for sid, _ in self.payouts()])
+
+    def test_points_without_solved_tasks_neither_win_nor_enlarge_the_board(self):
+        day = instant('2027-02-02')
+        solver = self.pupil('Решала')
+        self.earn(solver, 50, day + 3600)
+        idle = [self.pupil(f'Дуэлянт {i}') for i in range(29)]  # 29 accounts with duel XP only
+        for sid in idle:
+            self.earn(sid, 500, day + 3600, solved=False)
+        server.ranking_settle(self.db, now=instant('2027-02-03'))
+        # The solver takes 1st place among eligible pupils; the board has one participant, not 30.
+        self.assertEqual(self.awards('day', '2027-02-02'), [(1, solver, 33)])
 
     def test_lone_pupil_of_a_separate_teacher_no_longer_takes_a_full_prize(self):
         day = instant('2027-02-02')

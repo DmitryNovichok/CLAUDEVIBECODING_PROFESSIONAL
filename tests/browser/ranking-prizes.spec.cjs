@@ -113,5 +113,6 @@ test('pupil sees the advertised calendar and league prizes, separately from stre
   await page.locator('[data-hub-go="league"]').click();
   await wrap.locator('[data-lbtab="month"]').click();
   const projection = (await prizes.locator('p').innerText()).replace(/\s/g, '');
-  expect(projection).toContain('Еслисохранишь' + monthly.me.place + '-еместо,получишь' + monthly.prizes[monthly.me.place - 1] + '₿');
+  expect(monthly.prize_place).toBe(monthly.me.place);  // the only pupil, who solved a task
+  expect(projection).toContain('Еслисохранишь' + monthly.prize_place + '-епризовоеместо,получишь' + monthly.prizes[monthly.prize_place - 1] + '₿');
 });

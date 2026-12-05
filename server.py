@@ -5200,11 +5200,14 @@ code{{background:#e9ebf0;padding:1px 6px;border-radius:5px;word-break:break-all}
                 return r
 
             def prize_board(base, ranked, key):
-                # The same share as the settlement: participants with more than 0 points on this board.
-                active = sum(1 for p in ranked if value(p, key) > 0)
+                # The same rule as the settlement: pupils with more than 0 points who solved a task in the period
+                # hold the prize places and set the board size.
+                paid = [p for p in ranked if value(p, key) > 0 and p["rank"][key]["tasks"] > 0]
+                mine = next((i + 1 for i, p in enumerate(paid) if p["me"]), None)
                 # On an empty board show what the first pupil to score would get.
-                return {"prizes": ranking_rules.scaled_prizes(base, max(active, 1)), "prizes_full": list(base),
-                        "prize_people": active, "prize_full_people": ranking_rules.PRIZE_FULL_PARTICIPANTS}
+                return {"prizes": ranking_rules.scaled_prizes(base, max(len(paid), 1)), "prizes_full": list(base),
+                        "prize_people": len(paid), "prize_full_people": ranking_rules.PRIZE_FULL_PARTICIPANTS,
+                        "prize_place": mine}
 
             pub = lambda p, key, place: dict(stat(p, key, place), sid=p["sid"], name=p["name"], me=p["me"], level=p["level"],
                                              badges=p["badges"], gifts=p.get("gifts", []))
@@ -10215,7 +10218,7 @@ def _game_summary(db, sid, brief=False, windows=None):
             m *= promo_mult(db, ts, boost)              # (и акции — за задания или вариант):
         if mine:
             mined_xp[(k, m)] = mined_xp.get((k, m), 0) + v  # их смена прошлое не трогает
-        earn(Fraction(v, k) * m, ts)
+            earn(Fraction(v, k) * m, ts)               # опыт без добычи монет (новые награды дуэлей) — не «заработанные ₿»
         if ts >= wk0:
             xp_wk += v
         for k, (a, b) in rank_win.items():
@@ -10608,7 +10611,8 @@ DUEL_MIN_NUMS = 3          # меньше общих номеров у двои�
 # Награды дуэли — точными суммами: опыт за дуэль монеты не «намайнивает», монеты начисляются отдельно (coins, reason='duel')
 DUEL_STAKE = 300           # опыт победителю (у проигравшего не отнимается)
 DUEL_BETS = [0, 10, 25, 50, 100, 250]   # ставка ₿ на свою победу (у обоих одинаковая); 0 — без ставки
-DUEL_PLAY_XP = 50          # за участие (сыграл и не победил: проигрыш или ничья) — опыт…
+DUEL_PLAY_XP = 50          # за участие (сыграл, решил хотя бы одно задание и не победил: проигрыш или ничья) — опыт…
+DUEL_PLAY_PER_DAY = 5      # …не больше стольких оплачиваемых участий в сутки
 DUEL_FULL_PER_DAY = 3      # полная награда за победу — за первые 3 победы в сутки, дальше победа — как участие
 DUEL_STAKE_LATE = DUEL_PLAY_XP
 DUEL_HOURS = 24
@@ -11611,8 +11615,13 @@ def duel_settle(db, d):
             db.x("INSERT INTO coins(student_id, ts, delta, reason, note, seen) VALUES(?,?,?, 'duel', ?, 0)",
                  (d[side], now, bet * (2 if win else 1), f"duel:{d['id']}"))
     for side, solved in (("a", sa), ("b", sb)):
-        # за участие: начал дуэль и не победил; сдался, ничего не решив, — без награды (против накрутки)
-        if side == win or not d[side + "_start"] or (d["surrender"] == d[side] and solved <= 0):
+        # за участие: начал дуэль, не победил и решил хотя бы одно задание (ничья «нажали старт и финиш» — без награды);
+        # оплачиваемых участий — не больше DUEL_PLAY_PER_DAY за сутки (против накрутки вторым аккаунтом)
+        if side == win or not d[side + "_start"] or solved <= 0:
+            continue
+        paid = db.q("SELECT COUNT(*) AS c FROM xp_adjust WHERE student_id=? AND reason LIKE 'duelp:%' AND ts>=?",
+                    (d[side], day_start()), one=True)["c"]
+        if paid >= DUEL_PLAY_PER_DAY:
             continue
         db.x("INSERT INTO xp_adjust(student_id, ts, delta, reason) VALUES(?,?,?,?)", (d[side], now, DUEL_PLAY_XP, f"duelp:{d['id']}"))
     if d["a_start"] or d["b_start"]:               # рейтинг Эло: никто не начал — дуэль не в счёт

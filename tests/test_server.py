@@ -5410,11 +5410,12 @@ class ServerTest(unittest.TestCase):
         wa = after[sa][1] - before[sa][1]
         self.assertGreaterEqual(wa, server.DUEL_STAKE)                         # + опыт за само решённое задание
         self.assertIsNone(db.q("SELECT SUM(delta) s FROM coins WHERE student_id=? AND reason='duel'", (sa,), one=True)["s"])
-        self.assertEqual(after[sb][1] - before[sb][1], server.DUEL_PLAY_XP)
-        self.assertEqual(after[sb][0] - before[sb][0], 0)                       # опыт участия ₿ не добыл
+        # проигравший ничего не решил — за участие опыта нет (против накрутки ничьими со вторым аккаунтом)
+        self.assertEqual(after[sb][1] - before[sb][1], 0)
+        self.assertEqual(after[sb][0] - before[sb][0], 0)
         st, d = self.req("GET", "/api/duels", token=tb)
         x = next(y for y in d["duels"] if y["id"] == did)
-        self.assertEqual((x["result"], x["got_xp"], x["got_btc"]), ("lose", server.DUEL_PLAY_XP, 0))
+        self.assertEqual((x["result"], x["got_xp"], x["got_btc"]), ("lose", 0, 0))
         # 🎲: редкие, эпические и легендарные — вдвое реже обычного веса «1 / цена»
         sup = server.gift_supply(server.APP.db, fresh=True)
         for g in server.GIFTS:
