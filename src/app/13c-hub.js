@@ -102,7 +102,7 @@
     // 5. Огонёк дня — если в плане есть место
     if (items.length < 4) {
       const k = hubTodayCount(), need = fireNeed();
-      items.push({ key: 'fire', ic: 'fire', title: `Огонёк: реши ${need} ${plural(need, 'задание', 'задания', 'заданий')} за день`, done: k >= need,
+      items.push({ key: 'fire', ic: 'fire', title: `Огонёк: ответь на ${need} ${plural(need, 'задание', 'задания', 'заданий')} за день`, done: k >= need,
         meta: [k >= need ? `сегодня уже ${k} — огонёк горит` : `сделано ${k} из ${need}`, k >= need ? '' : hubMins((need - k) * 3)],
         btn: k >= need ? 'Ещё задание' : 'Решать', go: () => setScope('all') });
     }

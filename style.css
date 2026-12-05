@@ -2864,8 +2864,9 @@ button.gv-top:hover .ug { transform: translateY(-2px); }
 @media (max-width: 420px) { .bx-tabs button { font-size: 10.5px; } .bx-acts .bx-btn { font-size: 13px; padding: 9px 4px; } }
 /* Forbes класса */
 .fb-head { margin: 2px 0 10px; text-align: center; }
-.fb-title { font: 900 30px/1 Georgia, 'Times New Roman', serif; letter-spacing: .02em; }
-.fb-title i { font-style: normal; color: #f7931a; }
+/* только заголовок Forbes: .fb-title есть и в отзыве на ответ тренажёра («Верно» / «Неверно») */
+.fb-head .fb-title { font: 900 30px/1 Georgia, 'Times New Roman', serif; letter-spacing: .02em; }
+.fb-head .fb-title i { font-style: normal; color: #f7931a; }
 .fb-head small { display: block; margin-top: 4px; color: var(--muted); font-size: 12.5px; font-weight: 700; }
 .fb-subs { display: flex; gap: 3px; margin-bottom: 12px; padding: 3px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--card); overflow-x: auto; }
 .fb-subs button { flex: 1; padding: 6px 8px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 900;

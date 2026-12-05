@@ -6639,7 +6639,7 @@
       : pointsRule();
     if (!b.top.length) {
       return prizes + `<p class="fm-muted lb-empty">${key === 'day' ? 'Сегодня ещё никто не решал — стань первым!'
-        : key === 'fire' ? 'Пока ни у кого не горит огонёк. Реши 3 задания за день, чтобы зажечь его.' : 'В этом рейтинге пока никого — реши задание, чтобы попасть сюда.'}</p>` + rules;
+        : key === 'fire' ? 'Пока ни у кого не горит огонёк. Ответь на 3 задания за день, чтобы зажечь его.' : 'В этом рейтинге пока никого — реши задание, чтобы попасть сюда.'}</p>` + rules;
     }
     const mine = b.me && b.me.place > 10
       ? `<p class="lb-mine">Твоё место: <b>${b.me.place}</b> из ${b.total} · ${lbValue(key, b.me.value)}${lbParts(b.me) ? ` (${lbParts(b.me).replace(/<[^>]+>/g, '')})` : ''}</p>`
@@ -11149,7 +11149,7 @@
     // 5. Огонёк дня — если в плане есть место
     if (items.length < 4) {
       const k = hubTodayCount(), need = fireNeed();
-      items.push({ key: 'fire', ic: 'fire', title: `Огонёк: реши ${need} ${plural(need, 'задание', 'задания', 'заданий')} за день`, done: k >= need,
+      items.push({ key: 'fire', ic: 'fire', title: `Огонёк: ответь на ${need} ${plural(need, 'задание', 'задания', 'заданий')} за день`, done: k >= need,
         meta: [k >= need ? `сегодня уже ${k} — огонёк горит` : `сделано ${k} из ${need}`, k >= need ? '' : hubMins((need - k) * 3)],
         btn: k >= need ? 'Ещё задание' : 'Решать', go: () => setScope('all') });
     }
