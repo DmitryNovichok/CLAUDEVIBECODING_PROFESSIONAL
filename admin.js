@@ -395,7 +395,9 @@
     const b = $('#sndSwitch');
     b.hidden = false;
     b.classList.toggle('off', !ME.sounds);
-    b.textContent = ME.sounds ? '🔊 Звуки учеников' : '🔇 Звуки выключены';
+    // короткая подпись помещается в боковой панели; полное назначение — в подсказке и для экранного диктора
+    b.textContent = ME.sounds ? '🔊 Звуки' : '🔇 Без звука';
+    b.setAttribute('aria-label', ME.sounds ? 'Звуки учеников включены' : 'Звуки учеников выключены');
     b.setAttribute('aria-pressed', String(!ME.sounds));
   }
   $('#sndSwitch').addEventListener('click', async () => {
