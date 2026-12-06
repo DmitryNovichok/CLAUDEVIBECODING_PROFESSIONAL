@@ -97,6 +97,9 @@ class LearningAttemptHTTPHandlers:
                         real = svc.asg_order(real, a["id"], s["id"])      # у каждого ученика свой порядок заданий
                         item["tasks"] = [svc.bank.pid(i) for i in real]
                         item.update(svc.asg_run_public(db, a, s["id"], real))
+                        if item.get("result"):                          # сдана — задания по номерам 1–27
+                            real = sorted(real, key=lambda i: (svc.bank.tasks.get(i) or {}).get("n") or 99)
+                            item["tasks"] = [svc.bank.pid(i) for i in real]
                         item["closed_at"] = a["closed"]
                     else:
                         done = svc.assignment_done(db, s["id"], real, a["created"], svc.asg_cutoff(a), a["id"])
@@ -255,7 +258,9 @@ class LearningAttemptHTTPHandlers:
             res = json.loads(run["result"] or "{}")
             answers = json.loads(run["answers"] or "{}")
             items = []
-            for k, top in issued_questions(svc.bank.tasks, real):
+            # Во время работы порядок у каждого ученика свой (против списывания); в разборе — по номерам 1–27.
+            by_number = lambda pair: (svc.bank.tasks.get(pair[0]) or {}).get("n") or 99
+            for k, top in sorted(issued_questions(svc.bank.tasks, real), key=by_number):
                 t = svc.bank.tasks.get(k) or {}
                 code = svc.asg_code(db, a, s["id"], top, run)
                 it = self.with_answer_s(s, {"task": svc.bank.pid(k), "top": svc.bank.pid(top), "n": t.get("n"),

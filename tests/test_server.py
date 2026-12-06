@@ -740,6 +740,23 @@ class ServerTest(unittest.TestCase):
                                                                           "students": [999999]})[0], 400)
         self.admin("POST", "/api/admin/class/delete", {"id": cid})
 
+    def test_finished_self_work_lists_tasks_by_number(self):
+        # во время работы порядок у ученика свой; после сдачи итог, разбор и карточки — по номерам 1–27
+        tok = self.login("Порядков Пётр")
+        me = self.req("GET", "/api/me", token=tok)[1]["sid"]
+        cid = self.admin("POST", "/api/admin/class/save", {"name": "Порядок"})[1]["id"]
+        self.admin("POST", "/api/admin/class/members", {"class_id": cid, "students": [me]})
+        aid = self.admin("POST", "/api/admin/assignment/save", {"class_id": cid, "title": "По номерам", "strict": True,
+                                                                "tasks": ["b:27", "b:g", "b:5"]})[1]["id"]
+        self.assertEqual(self.req("POST", "/api/asg/start", {"id": aid}, tok)[0], 200)
+        self.assertEqual(self.req("POST", "/api/asg/finish", {"id": aid}, tok)[0], 200)
+        number = lambda code: server.APP.bank.tasks[self.pupil_real(me, code)]["n"]
+        a = next(x for x in self.req("GET", "/api/assignments", token=tok)[1]["assignments"] if x["id"] == aid)
+        self.assertEqual([x["n"] for x in a["result"]["items"]], [5, 19, 20, 27])
+        self.assertEqual([number(x) for x in a["tasks"]], [5, 19, 27])
+        review = self.req("GET", f"/api/asg/review?id={aid}", token=tok)[1]
+        self.assertEqual([x["n"] for x in review["items"]], [5, 19, 20, 27])
+
     def test_strict_assignment(self):
         # контрольная: ответ один раз, проверка — после сдачи, учитель видит онлайн и может завершить для всех
         tok = self.login("Контрольнов Костя")

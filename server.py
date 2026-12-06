@@ -12087,8 +12087,9 @@ def asg_run_public(db, a, sid, real):
                          "forced": bool(run["forced"]), "xp": run["xp"],
                          "ok": sum(1 for v in res.values() if v == 1), "half": sum(1 for v in res.values() if v == 0.5),
                          "bad": sum(1 for v in res.values() if v == 0), "blank": sum(1 for v in res.values() if v is None),
+                         # итог сдачи — по номерам 1–27 (во время работы порядок у ученика свой)
                          "items": [{"task": APP.bank.pid(k), "n": (APP.bank.tasks.get(k) or {}).get("n"), "credit": res.get(k)}
-                                   for k in items]}
+                                   for k in sorted(items, key=lambda k: (APP.bank.tasks.get(k) or {}).get("n") or 99)]}
     return out
 
 
